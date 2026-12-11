@@ -7,7 +7,11 @@ import { VERSION_INPUT_SELECT, VERSION_SELECT, mapEdge, mapNode, mapVersion } fr
 import { computeProjectStatuses } from './status.js';
 
 /** 画布初始加载：同一事务内读取节点、边、当前版本、任务与 headSeq，保证一致性。 */
-export async function getSnapshot(ctx: AppContext, auth: AuthContext, projectId: string): Promise<Snapshot & { statuses: unknown[]; leases: unknown[] }> {
+export async function getSnapshot(
+  ctx: AppContext,
+  auth: AuthContext,
+  projectId: string
+): Promise<Snapshot & { title: string; statuses: unknown[]; leases: unknown[] }> {
   const client = await ctx.pool.connect();
   try {
     await client.query('begin isolation level repeatable read read only');
@@ -61,6 +65,7 @@ export async function getSnapshot(ctx: AppContext, auth: AuthContext, projectId:
 
     return {
       projectId,
+      title: String(project.title),
       headSeq: Number(project.head_seq),
       nodes,
       edges: edgeRes.rows.map(mapEdge),

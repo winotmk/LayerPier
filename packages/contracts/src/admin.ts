@@ -137,6 +137,8 @@ export const AuditEntrySchema = z.object({
   createdAt: z.string()
 });
 
+export type UsageRow = z.infer<typeof UsageRowSchema>;
+
 export const UsageRowSchema = z.object({
   userId: z.string().uuid().nullable(),
   userName: z.string().nullable(),

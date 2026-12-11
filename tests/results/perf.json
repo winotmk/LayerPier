@@ -1,8 +1,8 @@
 {
-  "snapshot300MedianMs": 14,
-  "snapshot300P95Ms": 15,
-  "commandConfirmP95Ms": 62,
-  "commandConfirmMedianMs": 40,
+  "snapshot300MedianMs": 13,
+  "snapshot300P95Ms": 16,
+  "commandConfirmP95Ms": 71,
+  "commandConfirmMedianMs": 46,
   "concurrentEditors": 8,
   "statusComputeMs": 6,
   "eventsFetchMs": 4

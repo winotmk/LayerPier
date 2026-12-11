@@ -11,7 +11,7 @@ import {
   Upload,
   Users
 } from 'lucide-react';
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeStatus } from '@aiw/contracts';
 import { useCanvasStore } from '../../state/canvas';
 import { statusMeta, TONE_BORDER, TONE_TEXT } from './statusMeta';
@@ -365,6 +365,21 @@ export const NoteNode = memo(function NoteNode({ id, selected }: NodeProps) {
     : undefined;
 
   const displayText = draftText ?? nodeText;
+  const noteTimer = useRef<number | null>(null);
+
+  // 便签文字自动保存：停止输入 600ms 提交，失焦立即提交
+  const scheduleNoteSave = () => {
+    if (noteTimer.current) window.clearTimeout(noteTimer.current);
+    noteTimer.current = window.setTimeout(() => {
+      void useCanvasStore.getState().flushNode(id);
+    }, 600);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (noteTimer.current) window.clearTimeout(noteTimer.current);
+    };
+  }, []);
 
   useLocalDraft(id, displayText, (text) => {
     useCanvasStore.getState().setDraft(id, { params: { text } });
@@ -384,6 +399,11 @@ export const NoteNode = memo(function NoteNode({ id, selected }: NodeProps) {
             placeholder="写点说明…"
             onChange={(e) => {
               useCanvasStore.getState().setDraft(id, { params: { text: e.target.value } });
+              scheduleNoteSave();
+            }}
+            onBlur={() => {
+              if (noteTimer.current) window.clearTimeout(noteTimer.current);
+              void useCanvasStore.getState().flushNode(id);
             }}
             className="h-[110px] w-full resize-none rounded border border-line bg-canvas-2 px-2 py-1 text-[12px] leading-5 outline-none focus:border-accent-dim"
           />
