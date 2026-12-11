@@ -1,0 +1,72 @@
+name: ai-image-workbench
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aiw
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 未设置，请先运行部署初始化工具}
+      POSTGRES_DB: aiw
+      TZ: ${APP_TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aiw -d aiw"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    # 数据库不暴露端口，仅应用网络内可达
+
+  migrate:
+    image: ${AIW_IMAGE:-ai-image-workbench:1.0.0}
+    build:
+      context: .
+    command: ["node", "apps/server/dist/server.js", "migrate"]
+    env_file: [.env]
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ${DATA_ROOT:-./data}:/data
+    restart: "no"
+
+  app:
+    image: ${AIW_IMAGE:-ai-image-workbench:1.0.0}
+    build:
+      context: .
+    command: ["node", "apps/server/dist/server.js"]
+    env_file: [.env]
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    volumes:
+      - ${DATA_ROOT:-./data}:/data
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8080/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  worker:
+    image: ${AIW_IMAGE:-ai-image-workbench:1.0.0}
+    build:
+      context: .
+    command: ["node", "apps/worker/dist/worker.js"]
+    env_file: [.env]
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - ${DATA_ROOT:-./data}:/data
+    restart: unless-stopped
+
+volumes:
+  db-data:

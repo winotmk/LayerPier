@@ -1,0 +1,27 @@
+{
+  "name": "@aiw/worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/worker.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@aiw/contracts": "workspace:*",
+    "@aiw/db": "workspace:*",
+    "@aiw/domain": "workspace:*",
+    "@aiw/providers": "workspace:*",
+    "@aiw/storage": "workspace:*",
+    "drizzle-orm": "^0.44.0",
+    "pg": "^8.16.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.15.0",
+    "tsx": "^4.19.0"
+  }
+}
