@@ -14,6 +14,7 @@ import { cleanupOrphanFiles } from './services/files.js';
 import { purgeExpiredLeases } from './services/leases.js';
 
 export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
+  const webDist = process.env.AIW_WEB_DIST ?? join(process.cwd(), 'apps', 'web', 'dist');
   const app = Fastify({
     logger: ctx.cfg.nodeEnv === 'test' ? false : { level: ctx.cfg.logLevel },
     bodyLimit: ctx.cfg.maxUploadMib * 1024 * 1024 + 1024 * 1024,
@@ -52,16 +53,13 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
       return reply.code(404).send({ code: 'NOT_FOUND', message: '接口不存在', traceId: req.traceId });
     }
     // 单页应用回退
-    const index = join(ctx.cfg.dataRoot, '..', 'apps', 'web', 'dist', 'index.html');
-    const webDist = process.env.AIW_WEB_DIST ?? index;
-    if (existsSync(webDist)) return reply.sendFile('index.html');
+    if (existsSync(join(webDist, 'index.html'))) return reply.sendFile('index.html');
     return reply.code(404).send({ code: 'NOT_FOUND', message: '前端资源未构建', traceId: req.traceId });
   });
 
   registerRoutes(app, ctx);
 
-  const webDist = process.env.AIW_WEB_DIST ?? join(process.cwd(), 'apps', 'web', 'dist');
-  if (existsSync(webDist)) {
+  if (existsSync(join(webDist, 'index.html'))) {
     await app.register(fastifyStatic, { root: webDist, prefix: '/', index: ['index.html'] });
   }
 

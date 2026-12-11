@@ -13,7 +13,7 @@ export interface MigrationResult {
 /**
  * 独占迁移锁 + 顺序重放。迁移可从空库重放；已应用的版本不会重复执行。
  */
-export async function runMigrations(pool: Pool): Promise<MigrationResult> {
+export async function runMigrations(pool: Pool, dir: string = MIGRATIONS_DIR): Promise<MigrationResult> {
   const client = await pool.connect();
   try {
     await client.query('select pg_advisory_lock(812345678901234567)');
@@ -25,11 +25,11 @@ export async function runMigrations(pool: Pool): Promise<MigrationResult> {
     `);
     const appliedRes = await client.query<{ version: string }>('select version from schema_migrations');
     const appliedSet = new Set(appliedRes.rows.map((r) => r.version));
-    const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith('.sql')).sort();
+    const files = (await readdir(dir)).filter((f) => f.endsWith('.sql')).sort();
     const applied: string[] = [];
     for (const file of files) {
       if (appliedSet.has(file)) continue;
-      const sql = await readFile(join(MIGRATIONS_DIR, file), 'utf8');
+      const sql = await readFile(join(dir, file), 'utf8');
       await client.query('begin');
       try {
         await client.query(sql);

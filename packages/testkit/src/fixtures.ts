@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool } from '@aiw/db';
 
 export interface TestUser {
   id: string;

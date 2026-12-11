@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestApp, login, authHeaders, type TestApp } from './helpers.js';
 
@@ -73,6 +75,20 @@ describe('M0 启动与健康检查', () => {
     ]) {
       expect(names).toContain(table);
     }
+  });
+
+  it('构建后的前端由 API 同源提供（存在 dist 时）', async () => {
+    if (!t) return;
+    const dist = join(process.cwd(), 'apps', 'web', 'dist', 'index.html');
+    if (!existsSync(dist)) return;
+    const res = await t.app.inject({ method: 'GET', url: '/' });
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain('<div id="root"');
+
+    // 单页应用路由回退
+    const spa = await t.app.inject({ method: 'GET', url: '/p/some-project' });
+    expect(spa.statusCode).toBe(200);
+    expect(spa.body).toContain('<div id="root"');
   });
 
   it('未登录访问受保护接口返回 401', async () => {

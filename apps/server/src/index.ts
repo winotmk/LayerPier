@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { createPool, runMigrations } from '@aiw/db';
 import { ConfigError, loadConfig } from './config.js';
 import { createContext } from './context.js';
@@ -11,7 +12,8 @@ async function main(): Promise<void> {
     const cfg = loadConfig();
     const pool = createPool({ url: cfg.databaseUrl, max: 1, applicationName: 'aiw-migrate' });
     try {
-      const result = await runMigrations(pool);
+      const dir = process.env.AIW_MIGRATIONS_DIR ?? join(process.cwd(), 'packages', 'db', 'migrations');
+      const result = await runMigrations(pool, dir);
       console.log(JSON.stringify({ applied: result.applied, version: result.version }));
     } finally {
       await pool.end();

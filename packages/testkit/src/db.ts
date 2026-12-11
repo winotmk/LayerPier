@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createPool, runMigrations } from '@aiw/db';
-import type { Pool } from 'pg';
+import type { Pool } from '@aiw/db';
 
 export interface TestDatabase {
   url: string;

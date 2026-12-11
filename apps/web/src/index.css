@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #121418;
+  --color-canvas-2: #171a1f;
+  --color-panel: #191c21;
+  --color-panel-2: #20242b;
+  --color-panel-3: #272c34;
+  --color-line: #2b3039;
+  --color-line-2: #3a4049;
+  --color-ink: #e8ebef;
+  --color-muted: #9aa3b2;
+  --color-faint: #6b7383;
+  --color-accent: #35d0d8;
+  --color-accent-dim: #17666c;
+  --color-warn: #f0a53a;
+  --color-danger: #ef6461;
+  --color-ok: #56c98a;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button {
+    font: inherit;
+    color: inherit;
+  }
+
+  input,
+  textarea,
+  select {
+    font: inherit;
+    color: inherit;
+  }
+}
+
+@layer components {
+  .canvas-dots {
+    background-color: var(--color-canvas);
+    background-image: radial-gradient(circle, #262b33 1px, transparent 1px);
+    background-size: 22px 22px;
+  }
+
+  .panel {
+    background-color: var(--color-panel);
+    border: 1px solid var(--color-line);
+  }
+
+  .scroll-thin {
+    scrollbar-width: thin;
+    scrollbar-color: #3a4049 transparent;
+  }
+
+  .scroll-thin::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .scroll-thin::-webkit-scrollbar-thumb {
+    background-color: #3a4049;
+    border-radius: 4px;
+  }
+}

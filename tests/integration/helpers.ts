@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { loadConfig, type AppConfig } from '../../apps/server/src/config.js';
 import { createContext, type AppContext } from '../../apps/server/src/context.js';
-import { createRecordingHub } from '../../apps/server/src/realtime/hub.js';
+import { createHub, createRecordingHub } from '../../apps/server/src/realtime/hub.js';
 import { buildApp } from '../../apps/server/src/app.js';
 import { truncate } from '@aiw/testkit';
 
@@ -12,7 +12,7 @@ export interface TestApp {
   app: FastifyInstance;
   ctx: AppContext;
   cfg: AppConfig;
-  hub: ReturnType<typeof createRecordingHub>;
+  hub: ReturnType<typeof createRecordingHub> | ReturnType<typeof createHub>;
   close: () => Promise<void>;
 }
 
@@ -27,7 +27,7 @@ export async function readDbUrl(): Promise<string | null> {
   }
 }
 
-export async function createTestApp(opts: { resetDb?: boolean } = {}): Promise<TestApp> {
+export async function createTestApp(opts: { resetDb?: boolean; realHub?: boolean } = {}): Promise<TestApp> {
   const url = await readDbUrl();
   if (!url) throw new Error('NO_TEST_DB');
   const dataRoot = await mkdtemp(join(tmpdir(), 'aiw-data-'));
@@ -42,7 +42,7 @@ export async function createTestApp(opts: { resetDb?: boolean } = {}): Promise<T
   });
   const ctx = createContext(cfg);
   const hub = createRecordingHub();
-  ctx.hub = hub;
+  ctx.hub = opts.realHub ? createHub(ctx) : hub;
   if (opts.resetDb !== false) await truncate(ctx.pool);
   const app = await buildApp(ctx);
   return {
