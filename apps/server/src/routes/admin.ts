@@ -13,6 +13,7 @@ import {
   listChannels,
   listModels,
   listUsers,
+  listChannelModels,
   patchChannel,
   patchModel,
   patchUser,
@@ -62,6 +63,12 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
     assertCsrf(req, ctx);
     const { id } = req.params as { id: string };
     return ok(req, reply, await checkChannel(ctx, auth, id));
+  });
+
+  app.get('/api/v1/admin/channels/:id/models', async (req, reply) => {
+    const auth = await guard(req);
+    const { id } = req.params as { id: string };
+    return ok(req, reply, await listChannelModels(ctx, auth, id));
   });
 
   app.get('/api/v1/admin/models', async (req, reply) => {

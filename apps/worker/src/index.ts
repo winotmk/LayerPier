@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createPool, type Pool } from '@aiw/db';
-import { LocalStorage, extForFormat, processImage, sha256, storageKeyFor } from '@aiw/storage';
+import { LocalStorage, applyFit, extForFormat, planFit, processImage, readImageSize, sha256, storageKeyFor } from '@aiw/storage';
 import { ProviderError, createAdapterRegistry, getAdapter, type ChannelConfig, type GenerateResult, type ImageAdapter } from '@aiw/providers';
 import { computeInputSignature } from '@aiw/domain';
 import { loadConfig } from '../../server/src/config.js';
@@ -449,7 +449,24 @@ async function runJob(jobId: string, attempt: number): Promise<void> {
   const capabilities = capRes.rows[0]?.capabilities;
   if (!capabilities) throw new ProviderError('invalidParams', '模型修订不存在');
 
-  const images = await loadInputImages(snapshot.inputVersionIds);
+  const rawImages = await loadInputImages(snapshot.inputVersionIds);
+
+  // 模型要求具体尺寸时按声明的策略缩放或补边，禁止静默裁剪
+  const fitWarnings: string[] = [];
+  let images = rawImages;
+  if (capabilities.requiresExactSize && snapshot.params.size) {
+    const option = (capabilities.sizes ?? []).find((s: { id: string }) => s.id === snapshot.params.size);
+    if (option?.width && option?.height) {
+      images = [];
+      for (let i = 0; i < rawImages.length; i++) {
+        const img = rawImages[i]!;
+        const size = await readImageSize(img.data);
+        const plan = planFit(size.width, size.height, { width: option.width, height: option.height }, capabilities.fitPolicy ?? 'scale');
+        images.push({ data: await applyFit(img.data, plan, size.format), mime: img.mime });
+        fitWarnings.push(`参考图 ${i + 1}：${plan.description}`);
+      }
+    }
+  }
 
   const dispatch = await markDispatching(jobId, attempt);
   if (dispatch === 'canceled') {
@@ -490,7 +507,7 @@ async function runJob(jobId: string, attempt: number): Promise<void> {
       upstreamId: result.upstreamId,
       reportedAmount: result.usage.reportedAmount,
       currency: result.usage.currency,
-      warnings: result.warnings
+      warnings: [...result.warnings, ...fitWarnings]
     });
   } catch (e) {
     clearInterval(heartbeat);

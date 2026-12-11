@@ -117,6 +117,16 @@ export async function applyFit(input: Buffer, plan: FitPlan, format: ImageFormat
   return resized.webp({ quality: 92 }).toBuffer();
 }
 
+/** 只读取尺寸与格式，不重新编码。 */
+export async function readImageSize(input: Buffer): Promise<{ width: number; height: number; format: ImageFormat }> {
+  const meta = await sharp(input).metadata();
+  const format = meta.format;
+  if (format !== 'png' && format !== 'jpeg' && format !== 'webp') {
+    throw new ImageError('仅支持 PNG、JPEG、WebP 图片', 'badFormat');
+  }
+  return { width: meta.width ?? 0, height: meta.height ?? 0, format };
+}
+
 export function extForFormat(format: ImageFormat): string {
   return format === 'jpeg' ? 'jpg' : format;
 }

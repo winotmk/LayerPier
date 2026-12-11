@@ -13,3 +13,4 @@ playwright-report/
 # 本地冒烟测试临时文件
 tmp-*.json
 cookies.txt
+cookies-lan.txt

@@ -12,6 +12,7 @@ import { SESSION_COOKIE, resolveSession } from './auth/session.js';
 import { registerRoutes } from './routes/index.js';
 import { cleanupOrphanFiles } from './services/files.js';
 import { purgeExpiredLeases } from './services/leases.js';
+import { runRetention } from './services/retention.js';
 
 export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   const webDist = process.env.AIW_WEB_DIST ?? join(process.cwd(), 'apps', 'web', 'dist');
@@ -79,8 +80,15 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   }, 60_000);
   timer.unref?.();
 
+  // 保留期清理：每小时一次
+  const retentionTimer = setInterval(() => {
+    void runRetention(ctx).catch(() => undefined);
+  }, 3600_000);
+  retentionTimer.unref?.();
+
   app.addHook('onClose', async () => {
     clearInterval(timer);
+    clearInterval(retentionTimer);
     ctx.hub.stop();
     io.close();
   });

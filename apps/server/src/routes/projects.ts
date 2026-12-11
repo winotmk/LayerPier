@@ -74,6 +74,15 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     return ok(req, reply, await listMembers(ctx, auth.userId, id));
   });
 
+  app.get('/api/v1/projects/:id/members/:userId', async (req, reply) => {
+    const auth = requireAuth(req);
+    const { id, userId } = req.params as { id: string; userId: string };
+    const members = await listMembers(ctx, auth.userId, id);
+    const member = members.find((m) => m.userId === userId);
+    if (!member) return reply.code(404).send({ code: 'NOT_FOUND', message: '该成员不存在', traceId: req.traceId });
+    return ok(req, reply, member);
+  });
+
   app.put('/api/v1/projects/:id/members/:userId', async (req, reply) => {
     const auth = requireAuth(req);
     assertCsrf(req, ctx);

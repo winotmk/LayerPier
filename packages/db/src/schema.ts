@@ -99,6 +99,9 @@ export const channels = pgTable('channels', {
   name: text('name').notNull(),
   enabled: boolean('enabled').notNull().default(true),
   currentRevision: integer('current_revision').notNull().default(1),
+  lastCheckAt: timestamp('last_check_at', { withTimezone: true }),
+  lastCheckOk: boolean('last_check_ok'),
+  lastCheckMessage: text('last_check_message'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 });
@@ -141,6 +144,7 @@ export const modelRevisions = pgTable('model_revisions', {
   id: uuid('id').defaultRandom().primaryKey(),
   modelId: uuid('model_id').notNull(),
   revision: integer('revision').notNull(),
+  alias: text('alias'),
   externalId: text('external_id').notNull(),
   capabilities: jsonb('capabilities').notNull(),
   defaults: jsonb('defaults').notNull().default({}),

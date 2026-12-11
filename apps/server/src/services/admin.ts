@@ -128,7 +128,7 @@ export async function patchChannel(ctx: AppContext, auth: AuthContext, id: strin
       // 旧凭据不得自动发送到新目标
       await client.query('delete from secrets where channel_id = $1', [id]);
     } else if (body.limits) {
-      await client.query('update channel_revisions set limits = $2 where channel_id = $1 and revision = $2', [id, JSON.stringify(limits)]);
+      await client.query('update channel_revisions set limits = $2 where channel_id = $1 and revision = $3', [id, JSON.stringify(limits), row.current_revision]);
     }
 
     await client.query(
@@ -193,6 +193,14 @@ export async function checkChannel(ctx: AppContext, auth: AuthContext, id: strin
   );
   await writeAudit(ctx, auth.userId, 'channel.check', 'channel', id, { ok: result.ok });
   return result;
+}
+
+/** 协议支持时读取候选模型列表；清单不代表真实能力，必须由管理员验证。 */
+export async function listChannelModels(ctx: AppContext, auth: AuthContext, channelId: string): Promise<string[]> {
+  assertAdmin(auth);
+  const cfg = await loadChannelConfigForCheck(ctx, channelId);
+  const adapter = getAdapter(ctx.adapters, cfg.protocol);
+  return adapter.listModels(cfg, AbortSignal.timeout(20000));
 }
 
 export async function listModels(ctx: AppContext): Promise<AdminModel[]> {
@@ -611,6 +619,19 @@ export async function listAudit(ctx: AppContext, limit: number): Promise<AuditEn
   }));
 }
 
+/** 备份脚本把完成时间写到备份目录，应用侧据此展示最近备份。 */
+async function readBackupMarker(ctx: AppContext): Promise<string | null> {
+  try {
+    const { readFile } = await import('node:fs/promises');
+    const { join } = await import('node:path');
+    const raw = await readFile(join(ctx.cfg.backupRoot, 'latest', 'backup.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { finishedAt?: string; createdAt?: string };
+    return parsed.finishedAt ?? parsed.createdAt ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function healthSummary(ctx: AppContext): Promise<AdminHealth> {
   const [queue, oldest, worker, active, backup, migration] = await Promise.all([
     ctx.pool.query("select count(*)::int as c from jobs where status = 'queued'"),
@@ -632,7 +653,7 @@ export async function healthSummary(ctx: AppContext): Promise<AdminHealth> {
     dataVolumeFreeBytes: disk.free,
     dataVolumeTotalBytes: disk.total,
     diskWarning: disk.level,
-    lastBackupAt: (backup.rows[0]?.value as { at?: string } | undefined)?.at ?? null,
+    lastBackupAt: (backup.rows[0]?.value as { at?: string } | undefined)?.at ?? (await readBackupMarker(ctx)),
     uploadsPaused: disk.level === 'critical',
     activeJobs: Number(active.rows[0]?.c ?? 0)
   };
