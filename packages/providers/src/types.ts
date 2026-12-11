@@ -5,6 +5,7 @@ export type ProviderErrorCategory =
   | 'invalidParams'
   | 'contentRejected'
   | 'rateLimited'
+  | 'quota'
   | 'timeout'
   | 'upstreamError'
   | 'noImage'

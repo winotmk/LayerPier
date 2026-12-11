@@ -84,11 +84,11 @@ export function ProjectsPage() {
 
   const logout = async () => {
     try {
-      await api.post('/auth/logout');
-    } catch {
-      /* 忽略退出错误 */
+      await session.signOut();
+      navigate('/login', { replace: true });
+    } catch (error) {
+      toast.push(error instanceof Error ? error.message : '退出登录失败', 'danger');
     }
-    navigate('/login');
   };
 
   return (
@@ -251,7 +251,7 @@ export function ProjectsPage() {
           autoFocus
           value={newTitle}
           onChange={(e) => setNewTitle(e.target.value)}
-          placeholder="项目名称，例如：香蕉船"
+          placeholder="项目名称"
           onKeyDown={(e) => {
             if (e.key === 'Enter' && newTitle.trim()) createMutation.mutate(newTitle.trim());
           }}

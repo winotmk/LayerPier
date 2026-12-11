@@ -47,50 +47,55 @@ export async function outbound(req: OutboundRequest): Promise<OutboundResponse> 
   const timer = setTimeout(() => controller.abort(new Error('timeout')), req.timeoutMs);
   const onAbort = () => controller.abort(req.signal.reason);
   req.signal.addEventListener('abort', onAbort, { once: true });
+  if (req.signal.aborted) onAbort();
 
-  let res: Response;
   try {
-    res = await doFetch(url, { ...req.init, redirect: 'manual', signal: controller.signal });
-  } catch (e) {
-    const reason = controller.signal.aborted;
-    if (req.signal.aborted) throw new ProviderError('timeout', '请求已取消', { definitelyNotDispatched: false });
-    if (reason) throw new ProviderError('timeout', '上游响应超时', { definitelyNotDispatched: false });
-    // 连接阶段失败（DNS、拒绝连接）可确定未外发
-    throw new ProviderError('upstreamError', `无法连接上游服务：${(e as Error).message}`, {
-      definitelyNotDispatched: true,
-      retryable: true
-    });
+    let res: Response;
+    try {
+      res = await doFetch(url, { ...req.init, redirect: 'manual', signal: controller.signal });
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new ProviderError('timeout', req.signal.aborted ? '请求已取消' : '上游响应超时');
+      }
+      throw new ProviderError('upstreamError', `无法连接上游服务：${(error as Error).message}`, {
+        definitelyNotDispatched: true,
+        retryable: true
+      });
+    }
+
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new ProviderError('upstreamError', '上游返回重定向，已拒绝跟随', { httpStatus: res.status, definitelyNotDispatched: true });
+    }
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      const reader = res.body?.getReader();
+      if (reader) {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > MAX_DOWNLOAD_BYTES * 4) {
+            await reader.cancel();
+            throw new ProviderError('upstreamError', '上游响应体积超过上限');
+          }
+          chunks.push(Buffer.from(value));
+        }
+      }
+    } catch (error) {
+      if (error instanceof ProviderError) throw error;
+      if (controller.signal.aborted) {
+        throw new ProviderError('timeout', req.signal.aborted ? '请求已取消' : '读取上游响应超时');
+      }
+      throw new ProviderError('upstreamError', '读取上游响应失败');
+    }
+    return { status: res.status, headers: res.headers, body: Buffer.concat(chunks) };
   } finally {
     clearTimeout(timer);
     req.signal.removeEventListener('abort', onAbort);
   }
-
-  if (res.status >= 300 && res.status < 400) {
-    throw new ProviderError('upstreamError', '上游返回重定向，已拒绝跟随', { httpStatus: res.status, definitelyNotDispatched: true });
-  }
-
-  const chunks: Buffer[] = [];
-  let total = 0;
-  try {
-    const reader = res.body?.getReader();
-    if (reader) {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > MAX_DOWNLOAD_BYTES * 4) {
-          await reader.cancel();
-          throw new ProviderError('upstreamError', '上游响应体积超过上限');
-        }
-        chunks.push(Buffer.from(value));
-      }
-    }
-  } catch (e) {
-    if (e instanceof ProviderError) throw e;
-    throw new ProviderError('upstreamError', '读取上游响应失败', { definitelyNotDispatched: false });
-  }
-
-  return { status: res.status, headers: res.headers, body: Buffer.concat(chunks) };
 }
 
 export function mapHttpError(status: number, headers: Headers, bodyText: string): ProviderError {

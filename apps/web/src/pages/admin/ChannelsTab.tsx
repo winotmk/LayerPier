@@ -151,6 +151,7 @@ export function ChannelsTab() {
             <Select value={form.protocol} onChange={(e) => setForm({ ...form, protocol: e.target.value })}>
               <option value="openai-images">OpenAI Images 兼容</option>
               <option value="gemini">Google Gemini 原生</option>
+              <option value="minimax-h3-image">MiniMax H3 图像</option>
               <option value="mock">Mock（仅开发测试）</option>
             </Select>
           </Field>

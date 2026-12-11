@@ -9,14 +9,16 @@ export interface SessionValue {
   user: SessionUser | null;
   csrfToken: string | null;
   status: SessionStatus;
-  refresh: () => void;
+  refresh: () => Promise<void>;
+  signOut: () => Promise<void>;
 }
 
 const SessionContext = createContext<SessionValue>({
   user: null,
   csrfToken: null,
   status: 'loading',
-  refresh: () => undefined
+  refresh: async () => undefined,
+  signOut: async () => undefined
 });
 
 export function SessionProvider({ children }: { children: ReactNode }) {
@@ -53,8 +55,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     user: query.data?.user ?? null,
     csrfToken: query.data?.csrfToken ?? null,
     status: query.isPending ? 'loading' : query.data ? 'authenticated' : 'anonymous',
-    refresh: () => {
-      void query.refetch();
+    refresh: async () => {
+      const { data } = await query.refetch({ throwOnError: true });
+      setCsrfToken(data?.csrfToken ?? null);
+    },
+    signOut: async () => {
+      await api.post('/auth/logout');
+      await queryClient.cancelQueries({ queryKey: ['me'] });
+      queryClient.setQueryData(['me'], null);
+      setCsrfToken(null);
     }
   };
 

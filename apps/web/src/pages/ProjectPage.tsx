@@ -1,24 +1,28 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useReactFlow } from '@xyflow/react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import type { GenerateParams, NodeType } from '@aiw/contracts';
+import { ACTIVE_JOB_STATUSES, type CatalogModel, type CatalogResponse, type GenerateParams, type JobDTO } from '@aiw/contracts';
 import { downstreamNodes } from '@aiw/domain';
 import { api, ApiError } from '../lib/api';
 import { uuid } from '../lib/ids';
 import { requestUpload } from '../lib/uploadBus';
 import { useProjectSync } from '../hooks/useProjectSync';
-import { useCanvasStore } from '../state/canvas';
+import { useCanvasStore, waitForPending } from '../state/canvas';
 import { useSession } from '../state/session';
 import { TopBar } from '../components/TopBar';
 import { ProjectSidebar } from '../components/ProjectSidebar';
-import { CanvasProvider, CanvasView } from '../components/canvas/CanvasView';
+import { CanvasProvider, CanvasView, type NodePickerPosition } from '../components/canvas/CanvasView';
+import type { EdgeStyle } from '../components/canvas/edges';
 import { WorkbenchProvider, type WorkbenchActions } from '../components/canvas/context';
 import { ParamPanel } from '../components/ParamPanel';
 import { RightDrawer, type DrawerTab } from '../components/RightDrawer';
 import { ConflictDialog } from '../components/ConflictDialog';
-import { Button, Modal, Spinner, useToast } from '../components/ui';
+import { Button, Modal, useToast } from '../components/ui';
+
+const EMPTY_MODELS: CatalogModel[] = [];
+const EDGE_STYLE_KEY = 'layerpier.canvas.edgeStyle';
 
 function ProjectWorkbench({ projectId }: { projectId: string }) {
   const store = useCanvasStore;
@@ -26,20 +30,68 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
   const toast = useToast();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { screenToFlowPosition, fitView } = useReactFlow();
+  const { fitView } = useReactFlow();
 
   const [drawerTab, setDrawerTab] = useState<DrawerTab | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{ ids: string[]; affected: string[] } | null>(null);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.innerWidth < 900);
+  const [edgeStyle, setEdgeStyle] = useState<EdgeStyle>(() => {
+    try {
+      return localStorage.getItem(EDGE_STYLE_KEY) === 'curve' ? 'curve' : 'step';
+    } catch {
+      return 'step';
+    }
+  });
+  const [nodePicker, setNodePicker] = useState<NodePickerPosition | null>(null);
+  const submitting = useRef(new Set<string>());
+  const [submittingNodes, setSubmittingNodes] = useState<ReadonlySet<string>>(() => new Set());
 
   const role = useCanvasStore((s) => s.role);
   const archived = useCanvasStore((s) => s.archived);
+  const loaded = useCanvasStore((s) => s.loaded && s.projectId === projectId);
   const selection = useCanvasStore((s) => s.selection);
+  const selectedNode = useCanvasStore((s) => s.selection.length === 1
+    ? s.display.nodes.find((n) => n.id === s.selection[0] && !n.deletedAt)
+    : undefined);
   const conflict = useCanvasStore((s) => s.conflict);
   const jobs = useCanvasStore((s) => s.jobs);
   const saveState = useCanvasStore((s) => s.saveState);
+  const saveMessage = useCanvasStore((s) => s.saveMessage);
+  const online = useCanvasStore((s) => s.online);
+  const connected = useCanvasStore((s) => s.connected);
 
-  const canEdit = role === 'editor' || role === 'owner';
+  const canEdit = loaded && !archived && (role === 'editor' || role === 'owner');
+  const canChangeGraph = canEdit && online && saveState !== 'offline';
+  const catalog = useQuery<CatalogResponse>({
+    queryKey: ['catalog'],
+    queryFn: () => api.get<CatalogResponse>('/catalog'),
+    staleTime: 60_000
+  });
+  const models = catalog.data?.models ?? EMPTY_MODELS;
+  useEffect(() => {
+    try {
+      localStorage.setItem(EDGE_STYLE_KEY, edgeStyle);
+    } catch {
+      // 连线偏好仍在当前会话生效。
+    }
+  }, [edgeStyle]);
+  const jobsQuery = useQuery<JobDTO[]>({
+    queryKey: ['jobs', projectId],
+    queryFn: () => api.get<JobDTO[]>(`/projects/${projectId}/jobs`),
+    enabled: loaded && online,
+    refetchInterval: (query) => !connected || query.state.data?.some((job) => ACTIVE_JOB_STATUSES.includes(job.status)) ? 2500 : false
+  });
+  useEffect(() => {
+    store.getState().setModels(new Map(models.map((model) => [model.id, {
+      id: model.id,
+      modelKey: `${model.revisionId}:${model.externalId}`,
+      capabilities: model.capabilities,
+      enabled: true
+    }])));
+  }, [models, store]);
+  useEffect(() => {
+    if (loaded && jobsQuery.data) store.getState().setJobs(jobsQuery.data);
+  }, [loaded, jobsQuery.data, store]);
 
   useEffect(() => {
     store.getState().setIdentity(session.user);
@@ -58,56 +110,45 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
   const runNode = useCallback(
     async (nodeId: string) => {
       const state = store.getState();
-      if (!state.online) {
-        toast.push('当前离线，已暂停生成任务', 'warn');
-        return;
-      }
-      if (state.archived) {
-        toast.push('项目已归档，处于只读状态，无法生成', 'warn');
-        return;
-      }
-      if (state.role === 'viewer') {
-        toast.push('查看者不能运行生成', 'warn');
-        return;
-      }
-      const node = state.nodes.find((n) => n.id === nodeId);
-      if (!node) return;
+      if (state.projectId !== projectId || !state.loaded || state.archived || state.role === 'viewer') return;
+      if (!state.online || state.saveState === 'offline') return toast.push('已离线，请恢复连接后生成', 'warn');
+      if (!state.nodes.some((n) => n.id === nodeId && n.type === 'generate' && !n.deletedAt)) return;
+      if (submitting.current.has(nodeId) || state.jobs.some((job) => job.nodeId === nodeId && ACTIVE_JOB_STATUSES.includes(job.status))) return;
 
-      // 生成前必须等待草稿保存确认
-      await state.flushNode(nodeId);
-
-      const fresh = store.getState();
-      const status = fresh.statuses[nodeId];
-      if (status && (status.kind === 'invalidConfig' || status.kind === 'missingInput')) {
-        toast.push(status.reasons[0]?.message ?? '当前配置不可运行', 'warn');
-        return;
-      }
-      const currentNode = fresh.nodes.find((n) => n.id === nodeId);
-      if (!currentNode) return;
-
-      const inputs = fresh.display.edges
-        .filter((e) => e.targetId === nodeId && !e.deletedAt)
-        .sort((a, b) => a.position - b.position);
-      const expectedInputVersionIds = inputs
-        .map((edge) => {
-          if (edge.mode === 'pinned') return edge.pinnedVersionId;
-          const source = fresh.display.nodes.find((n) => n.id === edge.sourceId);
-          return source?.currentVersionId ?? null;
-        })
-        .filter((v): v is string => Boolean(v));
-
-      const draft = fresh.drafts[nodeId];
-      const params = (draft?.params ?? currentNode.params) as GenerateParams;
-
+      submitting.current.add(nodeId);
+      setSubmittingNodes(new Set(submitting.current));
       try {
+        if (!(await waitForPending(5000)) || !(await state.flushNode(nodeId))) {
+          if (store.getState().projectId === projectId) toast.push(store.getState().saveMessage ?? '参数尚未保存，请重试', 'warn');
+          return;
+        }
+        const fresh = store.getState();
+        if (fresh.projectId !== projectId) return;
+        const currentNode = fresh.nodes.find((n) => n.id === nodeId && !n.deletedAt);
+        if (!currentNode) return;
+        const status = fresh.statuses[nodeId];
+        if (status && ['invalidConfig', 'missingInput', 'upstreamChainIncomplete'].includes(status.kind)) {
+          toast.push(status.reasons[0]?.message ?? '当前配置不可运行', 'warn');
+          return;
+        }
+        const params = currentNode.params as GenerateParams;
+        if (!params.prompt?.trim()) return toast.push('请输入提示词', 'warn');
+
+        const expectedInputVersionIds = fresh.edges
+          .filter((edge) => edge.targetId === nodeId && !edge.deletedAt)
+          .sort((a, b) => a.position - b.position)
+          .map((edge) => edge.mode === 'pinned'
+            ? edge.pinnedVersionId
+            : fresh.nodes.find((source) => source.id === edge.sourceId)?.currentVersionId);
+        if (expectedInputVersionIds.some((id) => !id)) return toast.push('参考图尚未就绪', 'warn');
+
         await api.post(`/nodes/${nodeId}/jobs`, {
           requestId: uuid(),
           expectedContentRev: currentNode.contentRev,
           expectedInputVersionIds,
           count: params.count ?? 1
         });
-        toast.push('已提交生成任务，可在任务抽屉查看进度', 'ok');
-        setDrawerTab('jobs');
+        if (store.getState().projectId === projectId) toast.push('已提交生图任务', 'ok');
         await queryClient.invalidateQueries({ queryKey: ['jobs', projectId] });
       } catch (e) {
         if (e instanceof ApiError) {
@@ -119,6 +160,9 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
         } else {
           toast.push('提交生成失败', 'danger');
         }
+      } finally {
+        submitting.current.delete(nodeId);
+        setSubmittingNodes(new Set(submitting.current));
       }
     },
     [projectId, queryClient, store, toast]
@@ -150,6 +194,7 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
   const actions: WorkbenchActions = useMemo(
     () => ({
       canEdit,
+      submittingNodes,
       renameNode: (id, name) => {
         const node = store.getState().display.nodes.find((n) => n.id === id);
         if (!node) return;
@@ -168,45 +213,36 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
       openJobs: () => setDrawerTab('jobs'),
       uploadAsset: (id) => requestUpload(id)
     }),
-    [canEdit, requestDelete, runNode, store]
+    [canEdit, requestDelete, runNode, store, submittingNodes]
   );
 
-  const addNode = useCallback(
-    (type: NodeType) => {
-      if (!canEdit) {
-        toast.push('当前角色没有编辑权限', 'warn');
-        return;
-      }
-      const position = screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 });
-      void store
-        .getState()
-        .enqueue(
-          'node.create',
-          {
-            id: uuid(),
-            type,
-            name: type === 'asset' ? '素材' : type === 'generate' ? '生图' : '便签',
-            x: Math.round(position.x),
-            y: Math.round(position.y),
-            params: type === 'generate' ? { prompt: '', count: 1 } : type === 'note' ? { text: '' } : {}
-          },
-          { label: `新建${type === 'asset' ? '素材' : type === 'generate' ? '生图' : '便签'}节点` }
-        )
-        .catch(() => undefined);
-    },
-    [canEdit, screenToFlowPosition, store, toast]
-  );
+  const activeJobCount = jobs.filter((job) => ACTIVE_JOB_STATUSES.includes(job.status)).length;
 
-  const selectedNode = selection.length === 1 ? store.getState().display.nodes.find((n) => n.id === selection[0]) : undefined;
-  const activeJobCount = jobs.filter((job) =>
-    ['queued', 'claimed', 'dispatching', 'running', 'persisting', 'unknown'].includes(job.status)
-  ).length;
+  if (!loaded) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 bg-canvas text-muted">
+        {saveState === 'error' ? (
+          <>
+            <AlertTriangle size={18} className="text-warn" />
+            <p>{saveMessage ?? '项目加载失败'}</p>
+            <div className="flex gap-2">
+              <Button onClick={() => navigate('/projects')}>返回项目列表</Button>
+              <Button onClick={() => window.location.reload()}>重试</Button>
+            </div>
+          </>
+        ) : <><Loader2 size={20} className="animate-spin text-accent" /> 正在打开画布…</>}
+      </div>
+    );
+  }
 
   return (
     <WorkbenchProvider actions={actions}>
       <div className="flex h-full flex-col bg-canvas">
         <TopBar
-          onAddNode={addNode}
+          onAddNode={() => setNodePicker({})}
+          canAddNode={canChangeGraph}
+          edgeStyle={edgeStyle}
+          onEdgeStyleChange={setEdgeStyle}
           onFitAll={() => void fitView({ padding: 0.2, duration: 200 })}
           onOpenJobs={() => setDrawerTab('jobs')}
           onOpenMembers={() => setDrawerTab('members')}
@@ -216,7 +252,7 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
 
         {saveState === 'offline' ? (
           <div className="flex items-center gap-2 border-b border-warn/40 bg-warn/10 px-3 py-1 text-[12px] text-warn">
-            <AlertTriangle size={12} /> 离线只读：共享编辑与生成已暂停，未提交的文字会暂存在本地，恢复网络后自动同步。
+            <AlertTriangle size={12} /> 已离线，恢复连接后可继续上传、连线和生图。
           </div>
         ) : null}
 
@@ -229,10 +265,28 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
 
           <main className="flex min-w-0 flex-1 flex-col">
             <div className="min-h-0 flex-1">
-              <CanvasView projectId={projectId} canEdit={canEdit && !archived} />
+              <CanvasView
+                projectId={projectId}
+                canEdit={canChangeGraph}
+                models={models}
+                edgeStyle={edgeStyle}
+                nodePicker={nodePicker}
+                onNodePickerChange={setNodePicker}
+              />
             </div>
             {selectedNode && selectedNode.type === 'generate' && !archived ? (
-              <ParamPanel nodeId={selectedNode.id} canEdit={canEdit} onRun={(id) => void runNode(id)} />
+              <ParamPanel
+                key={selectedNode.id}
+                nodeId={selectedNode.id}
+                canEdit={canEdit}
+                canRun={canChangeGraph}
+                submitting={submittingNodes.has(selectedNode.id)}
+                models={models}
+                catalogPending={catalog.isPending}
+                catalogError={catalog.isError}
+                onRetryCatalog={() => void catalog.refetch()}
+                onRun={(id) => void runNode(id)}
+              />
             ) : null}
           </main>
 
@@ -300,7 +354,7 @@ export function ProjectPage() {
   }
 
   return (
-    <CanvasProvider>
+    <CanvasProvider key={projectId}>
       <ProjectWorkbench projectId={projectId} />
     </CanvasProvider>
   );

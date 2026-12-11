@@ -1,29 +1,35 @@
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   AlertTriangle,
   CheckCircle2,
+  Check,
   CloudOff,
+  ChevronDown,
+  Layers3,
   ImagePlus,
   Maximize2,
   Loader2,
   LogOut,
-  NotebookPen,
+  Plus,
   Redo2,
-  Shapes,
-  StickyNote,
+  Settings2,
   Undo2,
   Users,
   XCircle
 } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { NodeType } from '@aiw/contracts';
 import { useCanvasStore } from '../state/canvas';
 import { useSession } from '../state/session';
-import { api } from '../lib/api';
-import { Button } from './ui';
+import { requestUpload } from '../lib/uploadBus';
+import type { EdgeStyle } from './canvas/edges';
+import { Button, useToast } from './ui';
 
 export interface TopBarProps {
-  onAddNode: (type: NodeType) => void;
+  onAddNode: () => void;
+  canAddNode: boolean;
+  edgeStyle: EdgeStyle;
+  onEdgeStyleChange: (style: EdgeStyle) => void;
   onFitAll: () => void;
   onOpenJobs: () => void;
   onOpenMembers: () => void;
@@ -91,20 +97,25 @@ function PresenceAvatars() {
   );
 }
 
-export function TopBar({ onAddNode, onFitAll, onOpenJobs, onOpenMembers, onRename, activeJobCount }: TopBarProps) {
+export function TopBar({
+  onAddNode, canAddNode, edgeStyle, onEdgeStyleChange, onFitAll, onOpenJobs, onOpenMembers, onRename, activeJobCount
+}: TopBarProps) {
   const title = useCanvasStore((s) => s.title);
   const role = useCanvasStore((s) => s.role);
   const canUndo = useCanvasStore((s) => s.undoStack.length > 0);
   const canRedo = useCanvasStore((s) => s.redoStack.length > 0);
-  const store = useCanvasStore;
   const session = useSession();
+  const toast = useToast();
   const navigate = useNavigate();
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(title);
 
   return (
-    <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-panel px-3">
-      <div className="flex min-w-0 items-center gap-2">
+    <header className="flex h-13 shrink-0 items-center gap-2 border-b border-line bg-panel px-3 lg:gap-4">
+      <div className="flex min-w-0 items-center gap-2 lg:gap-3">
+        <span className="grid size-7 shrink-0 place-items-center rounded-lg border border-accent/25 bg-accent/10 text-accent" aria-label="LayerPier">
+          <Layers3 size={15} />
+        </span>
         {editing ? (
           <input
             autoFocus
@@ -126,7 +137,7 @@ export function TopBar({ onAddNode, onFitAll, onOpenJobs, onOpenMembers, onRenam
         ) : (
           <button
             type="button"
-            className="truncate text-[14px] font-semibold text-ink"
+            className="max-w-40 truncate text-[14px] font-semibold text-ink xl:max-w-64"
             title={role === 'owner' ? '点击重命名项目' : title}
             onClick={() => {
               if (role !== 'owner') return;
@@ -137,10 +148,16 @@ export function TopBar({ onAddNode, onFitAll, onOpenJobs, onOpenMembers, onRenam
             {title || '未命名项目'}
           </button>
         )}
-        <SaveIndicator />
+        <span className="hidden shrink-0 lg:inline-flex"><SaveIndicator /></span>
       </div>
 
-      <div className="flex items-center gap-1">
+      <div className="flex shrink-0 items-center gap-0.5 border-l border-line pl-2 lg:gap-1 lg:pl-4">
+        <Button size="sm" className="mr-1" onClick={onAddNode} disabled={!canAddNode} aria-haspopup="dialog">
+          <Plus size={14} className="text-accent" /> 添加节点 <ChevronDown size={12} className="hidden text-faint sm:block" />
+        </Button>
+        <Button size="sm" variant="ghost" disabled={!canAddNode} onClick={() => requestUpload(null)} aria-label="上传图片" title="上传图片">
+          <ImagePlus size={15} />
+        </Button>
         <Button
           size="sm"
           variant="ghost"
@@ -148,52 +165,56 @@ export function TopBar({ onAddNode, onFitAll, onOpenJobs, onOpenMembers, onRenam
           onClick={() => void useCanvasStore.getState().undo()}
           title="撤销自己的最近一次可逆操作"
         >
-          <Undo2 size={13} /> 撤销
+          <Undo2 size={13} /> <span className="hidden xl:inline">撤销</span>
         </Button>
-        <Button size="sm" variant="ghost" disabled={!canRedo} onClick={() => void useCanvasStore.getState().redo()}>
-          <Redo2 size={13} /> 重做
+        <Button size="sm" variant="ghost" disabled={!canRedo} onClick={() => void useCanvasStore.getState().redo()} aria-label="重做">
+          <Redo2 size={13} /> <span className="hidden xl:inline">重做</span>
         </Button>
         <Button size="sm" variant="ghost" onClick={onFitAll} title="适配全部（快捷键 F）">
-          <Maximize2 size={13} /> 适配全部
+          <Maximize2 size={13} /> <span className="hidden xl:inline">适配全部</span>
         </Button>
-        <div className="flex items-center overflow-hidden rounded-md border border-line">
-          <Button size="sm" variant="ghost" className="rounded-r-none" onClick={() => onAddNode('generate')} title="新建生图节点">
-            <Shapes size={13} /> 添加节点
-          </Button>
-          <button
-            type="button"
-            className="border-l border-line px-1.5 py-1 text-muted hover:bg-panel-2 hover:text-ink"
-            title="选择节点类型"
-            onClick={() => onAddNode('note')}
-          >
-            <StickyNote size={13} />
-          </button>
-        </div>
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <Button size="sm" variant="ghost" aria-label="画布设置" title="画布设置"><Settings2 size={15} /></Button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content align="start" sideOffset={7} className="z-50 min-w-36 rounded-lg border border-line-2 bg-panel-2 p-1 shadow-xl">
+              <DropdownMenu.Label className="px-2.5 py-1.5 text-[11px] text-muted">连线样式</DropdownMenu.Label>
+              <DropdownMenu.RadioGroup value={edgeStyle} onValueChange={(value) => onEdgeStyleChange(value === 'curve' ? 'curve' : 'step')}>
+                {([{ value: 'step', label: '直角折线' }, { value: 'curve', label: '曲线' }] as const).map(({ value, label }) => (
+                  <DropdownMenu.RadioItem key={value} value={value} className="flex cursor-pointer items-center justify-between gap-3 rounded px-2.5 py-1.5 text-[12px] outline-none data-[highlighted]:bg-panel-3">
+                    {label}<DropdownMenu.ItemIndicator><Check size={13} className="text-accent" /></DropdownMenu.ItemIndicator>
+                  </DropdownMenu.RadioItem>
+                ))}
+              </DropdownMenu.RadioGroup>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
       </div>
 
-      <div className="ml-auto flex items-center gap-3">
+      <div className="ml-auto flex shrink-0 items-center gap-1 lg:gap-2">
         <PresenceAvatars />
         <Button size="sm" variant="ghost" onClick={onOpenJobs}>
-          <ImagePlus size={13} /> 任务 {activeJobCount > 0 ? `(${activeJobCount})` : ''}
+          <ImagePlus size={13} /> 任务 {activeJobCount > 0 ? <span className="rounded bg-accent/10 px-1 text-accent">{activeJobCount}</span> : null}
         </Button>
-        <Button size="sm" variant="ghost" onClick={onOpenMembers}>
-          <Users size={13} /> 成员
+        <Button size="sm" variant="ghost" onClick={onOpenMembers} aria-label="成员">
+          <Users size={13} /> <span className="hidden lg:inline">成员</span>
         </Button>
-        <span className="text-[12px] text-muted">{session.user?.displayName}</span>
+        <span className="hidden max-w-24 truncate text-[12px] text-muted xl:inline">{session.user?.displayName}</span>
         <Button
           size="sm"
           variant="ghost"
           title="退出登录"
           onClick={async () => {
             try {
-              await api.post('/auth/logout');
-            } catch {
-              /* 退出失败也返回登录页 */
+              await session.signOut();
+              navigate('/login', { replace: true });
+            } catch (error) {
+              toast.push(error instanceof Error ? error.message : '退出登录失败', 'danger');
             }
-            navigate('/login');
           }}
         >
-          <LogOut size={13} /> 退出
+          <LogOut size={13} /> <span className="hidden lg:inline">退出</span>
         </Button>
       </div>
     </header>

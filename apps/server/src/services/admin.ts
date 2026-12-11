@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { AdminChannel, AdminHealth, AdminModel, AdminUser, AuditEntry, ModelCapabilities } from '@aiw/contracts';
+import type { AdminChannel, AdminHealth, AdminModel, AdminUser, AuditEntry, ModelCapabilities, Protocol } from '@aiw/contracts';
 import type { ChannelConfig } from '@aiw/providers';
 import { ChannelLimitsSchema, CreateChannelSchema, CreateModelSchema, ModelCapabilitiesSchema, PatchAdminUserSchema, PatchChannelSchema, PatchModelSchema, ResolveJobSchema, SetSecretSchema } from '@aiw/contracts';
 import { err } from '@aiw/domain';
-import { getAdapter } from '@aiw/providers';
+import { getAdapter, MINIMAX_H3_TIMEOUT_MS } from '@aiw/providers';
 import { currentMigrationVersion } from '@aiw/db';
 import type { AppContext } from '../context.js';
 import { decryptSecret, encryptSecret } from '../crypto.js';
@@ -73,6 +73,7 @@ function mapChannel(r: any): AdminChannel {
 export async function createChannel(ctx: AppContext, auth: AuthContext, raw: unknown): Promise<AdminChannel> {
   assertAdmin(auth);
   const body = parse(CreateChannelSchema, raw);
+  const timeoutMs = body.protocol === 'minimax-h3-image' ? MINIMAX_H3_TIMEOUT_MS : 180000;
   const client = await ctx.pool.connect();
   try {
     await client.query('begin');
@@ -84,7 +85,7 @@ export async function createChannel(ctx: AppContext, auth: AuthContext, raw: unk
     await client.query(
       `insert into channel_revisions (channel_id, revision, protocol, base_url, limits, created_by)
        values ($1, 1, $2, $3, $4, $5)`,
-      [id, body.protocol, body.baseUrl, JSON.stringify({ timeoutMs: 180000, concurrency: 2, requestsPerMinute: 30, ...(body.limits ?? {}) }), auth.userId]
+      [id, body.protocol, body.baseUrl, JSON.stringify({ timeoutMs, concurrency: 2, requestsPerMinute: 30, ...(body.limits ?? {}) }), auth.userId]
     );
     await client.query('commit');
     await writeAudit(ctx, auth.userId, 'channel.create', 'channel', id, { protocol: body.protocol, baseUrl: body.baseUrl });
@@ -254,7 +255,7 @@ function emptyCaps(): ModelCapabilities {
 }
 
 /** 能力必须落在适配器可实现范围内。 */
-function validateCapsAgainstAdapter(ctx: AppContext, protocol: 'openai-images' | 'gemini' | 'mock', caps: ModelCapabilities): void {
+function validateCapsAgainstAdapter(ctx: AppContext, protocol: Protocol, caps: ModelCapabilities): void {
   const limits = getAdapter(ctx.adapters, protocol).limits();
   const issues: string[] = [];
   if (caps.textToImage && !limits.supportsTextToImage) issues.push('该协议适配器不支持文生图');

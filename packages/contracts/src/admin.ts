@@ -1,9 +1,6 @@
 import { z } from 'zod';
-import { ModelCapabilitiesSchema, ModelDefaultsSchema, ModelPriceSchema } from './catalog.js';
+import { ModelCapabilitiesSchema, ModelDefaultsSchema, ModelPriceSchema, ProtocolSchema } from './catalog.js';
 import { JobStatusSchema } from './jobs.js';
-
-export const ProtocolSchema = z.enum(['openai-images', 'gemini', 'mock']);
-export type Protocol = z.infer<typeof ProtocolSchema>;
 
 export const ChannelLimitsSchema = z.object({
   timeoutMs: z.number().int().min(1000).max(600000).default(180000),

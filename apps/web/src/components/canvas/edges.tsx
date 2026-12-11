@@ -1,5 +1,7 @@
-import { BaseEdge, getSmoothStepPath, type EdgeProps } from '@xyflow/react';
+import { BaseEdge, getBezierPath, getSmoothStepPath, type EdgeProps } from '@xyflow/react';
 import { memo } from 'react';
+
+export type EdgeStyle = 'step' | 'curve';
 
 export const WorkbenchEdge = memo(function WorkbenchEdge({
   id,
@@ -10,17 +12,13 @@ export const WorkbenchEdge = memo(function WorkbenchEdge({
   sourcePosition,
   targetPosition,
   selected,
-  markerEnd
+  markerEnd,
+  data
 }: EdgeProps) {
-  const [path] = getSmoothStepPath({
-    sourceX,
-    sourceY,
-    targetX,
-    targetY,
-    sourcePosition,
-    targetPosition,
-    borderRadius: 12
-  });
+  const coordinates = { sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition };
+  const [path] = data?.lineStyle === 'curve'
+    ? getBezierPath(coordinates)
+    : getSmoothStepPath({ ...coordinates, borderRadius: 12 });
   return (
     <BaseEdge
       id={id}

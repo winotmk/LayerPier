@@ -1,6 +1,7 @@
 import type { Protocol } from '@aiw/contracts';
 import type { AdapterDeps, ImageAdapter } from './types.js';
 import { GeminiAdapter } from './gemini.js';
+import { MiniMaxH3ImageAdapter } from './minimax.js';
 import { MockAdapter } from './mock.js';
 import { OpenAIImagesAdapter } from './openai.js';
 
@@ -10,6 +11,7 @@ export function createAdapterRegistry(deps: AdapterDeps): Map<Protocol, ImageAda
   map.set('mock', new MockAdapter(deps));
   map.set('openai-images', new OpenAIImagesAdapter(deps));
   map.set('gemini', new GeminiAdapter(deps));
+  map.set('minimax-h3-image', new MiniMaxH3ImageAdapter(deps));
   return map;
 }
 

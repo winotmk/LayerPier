@@ -45,12 +45,16 @@ export async function getSnapshot(
     ]);
 
     const nodes = nodeRes.rows.map(mapNode);
-    const currentIds = nodes.map((n) => n.currentVersionId).filter((v): v is string => Boolean(v));
-    const versionRows = currentIds.length
-      ? await client.query(`${VERSION_SELECT} where v.id = any($1::uuid[])`, [currentIds])
+    const edges = edgeRes.rows.map(mapEdge);
+    const visibleVersionIds = [...new Set([
+      ...nodes.map((node) => node.currentVersionId),
+      ...edges.map((edge) => edge.pinnedVersionId)
+    ].filter((id): id is string => id !== null))];
+    const versionRows = visibleVersionIds.length
+      ? await client.query(`${VERSION_SELECT} where v.id = any($1::uuid[])`, [visibleVersionIds])
       : { rows: [] as any[] };
-    const inputRows = currentIds.length
-      ? await client.query(`${VERSION_INPUT_SELECT} where vi.version_id = any($1::uuid[])`, [currentIds])
+    const inputRows = visibleVersionIds.length
+      ? await client.query(`${VERSION_INPUT_SELECT} where vi.version_id = any($1::uuid[])`, [visibleVersionIds])
       : { rows: [] as any[] };
     const versions = versionRows.rows.map((r) => mapVersion(r, inputRows.rows));
 
@@ -68,7 +72,7 @@ export async function getSnapshot(
       title: String(project.title),
       headSeq: Number(project.head_seq),
       nodes,
-      edges: edgeRes.rows.map(mapEdge),
+      edges,
       versions,
       jobs: jobRes.rows.map((r) => ({
         id: r.id,

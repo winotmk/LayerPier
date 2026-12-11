@@ -5,6 +5,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
+const apiOrigin = `http://127.0.0.1:${process.env.APP_PORT ?? 8080}`;
 
 // 开发时前端独立运行，API 与 Socket.IO 代理到本地 API 服务；
 // 生产构建产物由 API 同源提供，base 固定为根路径。
@@ -21,8 +22,8 @@ export default defineConfig({
     port: 5173,
     strictPort: false,
     proxy: {
-      '/api': { target: 'http://127.0.0.1:8080', changeOrigin: false },
-      '/socket.io': { target: 'http://127.0.0.1:8080', changeOrigin: false, ws: true }
+      '/api': { target: apiOrigin, changeOrigin: false },
+      '/socket.io': { target: apiOrigin, changeOrigin: false, ws: true }
     }
   },
   build: {

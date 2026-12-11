@@ -1,9 +1,14 @@
-import type { GenerateParams, ModelCapabilities } from '@aiw/contracts';
+import { MAX_REFERENCE_IMAGES_PER_NODE, type GenerateParams, type ModelCapabilities } from '@aiw/contracts';
 import { AppError } from './errors.js';
 
 export interface ParamIssue {
   field: string;
   message: string;
+}
+
+export function getReferenceImageLimit(params: Pick<GenerateParams, 'referenceLimit'>, caps?: ModelCapabilities): number {
+  const nodeLimit = params.referenceLimit ?? MAX_REFERENCE_IMAGES_PER_NODE;
+  return caps ? Math.min(nodeLimit, caps.imageToImage ? caps.maxReferenceImages : 0) : nodeLimit;
 }
 
 /** 规范化提示词：统一换行、去掉首尾空白与行尾空格，不改变语义。 */

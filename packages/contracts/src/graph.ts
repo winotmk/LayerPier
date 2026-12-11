@@ -6,6 +6,8 @@ export type NodeType = z.infer<typeof NodeTypeSchema>;
 export const EdgeModeSchema = z.enum(['follow', 'pinned']);
 export type EdgeMode = z.infer<typeof EdgeModeSchema>;
 
+export const MAX_REFERENCE_IMAGES_PER_NODE = 5;
+
 /** 生图节点参数。字段集合受模型能力约束，服务端按能力再次校验。 */
 export const GenerateParamsSchema = z
   .object({
@@ -14,6 +16,7 @@ export const GenerateParamsSchema = z
     size: z.string().max(64).optional(),
     quality: z.string().max(64).optional(),
     count: z.number().int().min(1).max(4).default(1),
+    referenceLimit: z.number().int().min(1).max(MAX_REFERENCE_IMAGES_PER_NODE).optional(),
     seed: z.number().int().min(0).max(2147483647).optional(),
     transparent: z.boolean().optional()
   })
@@ -103,7 +106,13 @@ const NewNodeFields = {
 };
 
 export const CommandPayloadSchemas = {
-  'node.create': z.object(NewNodeFields).strict(),
+  'node.create': z
+    .object({ ...NewNodeFields, fileId: z.string().uuid().optional() })
+    .strict()
+    .refine((node) => !node.fileId || node.type === 'asset', {
+      path: ['fileId'],
+      message: '只有素材节点可以绑定上传文件'
+    }),
   'node.createWithInputs': z
     .object({
       node: z.object(NewNodeFields).strict(),

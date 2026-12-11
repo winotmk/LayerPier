@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+export const ProtocolSchema = z.enum(['openai-images', 'gemini', 'minimax-h3-image', 'mock']);
+export type Protocol = z.infer<typeof ProtocolSchema>;
+
 export const SizeOptionSchema = z.object({
   id: z.string(),
   label: z.string(),
@@ -49,7 +52,7 @@ export const CatalogModelSchema = z.object({
   alias: z.string(),
   channelId: z.string().uuid(),
   channelName: z.string(),
-  protocol: z.enum(['openai-images', 'gemini', 'mock']),
+  protocol: ProtocolSchema,
   externalId: z.string(),
   capabilities: ModelCapabilitiesSchema,
   defaults: ModelDefaultsSchema,

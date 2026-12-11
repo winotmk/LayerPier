@@ -10,6 +10,7 @@ export interface WorkbenchActions {
   duplicateNodes: (ids: string[]) => void;
   openJobs: (id: string) => void;
   uploadAsset: (id: string) => void;
+  submittingNodes: ReadonlySet<string>;
   canEdit: boolean;
 }
 
@@ -23,6 +24,7 @@ const WorkbenchContext = createContext<WorkbenchActions>({
   duplicateNodes: () => undefined,
   openJobs: () => undefined,
   uploadAsset: () => undefined,
+  submittingNodes: new Set(),
   canEdit: false
 });
 

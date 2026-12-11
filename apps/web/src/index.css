@@ -11,8 +11,8 @@
   --color-ink: #e8ebef;
   --color-muted: #9aa3b2;
   --color-faint: #6b7383;
-  --color-accent: #35d0d8;
-  --color-accent-dim: #17666c;
+  --color-accent: #79e0d4;
+  --color-accent-dim: #367e78;
   --color-warn: #f0a53a;
   --color-danger: #ef6461;
   --color-ok: #56c98a;
@@ -50,8 +50,7 @@
 @layer components {
   .canvas-dots {
     background-color: var(--color-canvas);
-    background-image: radial-gradient(circle, #262b33 1px, transparent 1px);
-    background-size: 22px 22px;
+    background-image: radial-gradient(ellipse at 50% 30%, #1a252a 0%, transparent 66%);
   }
 
   .panel {
@@ -73,4 +72,17 @@
     background-color: #3a4049;
     border-radius: 4px;
   }
+}
+
+.react-flow .image-node-handle {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--color-accent);
+  background-color: var(--color-panel-2);
+}
+
+.react-flow .image-node-handle-empty {
+  border-style: dashed;
+  border-color: var(--color-accent);
+  background-color: var(--color-canvas);
 }

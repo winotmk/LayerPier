@@ -467,6 +467,26 @@ async function runJob(jobId: string, attempt: number): Promise<void> {
       }
     }
   }
+  if (snapshot.protocol === 'minimax-h3-image') {
+    const compatibleImages = [];
+    for (const [index, image] of images.entries()) {
+      const size = await readImageSize(image.data);
+      const longSide = Math.max(size.width, size.height);
+      const shortSide = Math.min(size.width, size.height);
+      if (shortSide >= 128 && longSide <= 8192 && longSide <= shortSide * 4) {
+        compatibleImages.push(image);
+        continue;
+      }
+      const factor = Math.min(1, 8192 / longSide);
+      const width = Math.round(size.width * factor);
+      const height = Math.round(size.height * factor);
+      const target = { width: Math.max(128, width, Math.ceil(height / 4)), height: Math.max(128, height, Math.ceil(width / 4)) };
+      const plan = planFit(size.width, size.height, target, 'pad');
+      compatibleImages.push({ ...image, data: await applyFit(image.data, plan, size.format) });
+      fitWarnings.push(`参考图 ${index + 1} 已适配 MiniMax 尺寸要求：${plan.description}`);
+    }
+    images = compatibleImages;
+  }
 
   const dispatch = await markDispatching(jobId, attempt);
   if (dispatch === 'canceled') {
@@ -511,7 +531,11 @@ async function runJob(jobId: string, attempt: number): Promise<void> {
     });
   } catch (e) {
     clearInterval(heartbeat);
-    await failJob(jobId, attempt, e);
+    // MiniMax H3 不支持请求幂等，落库失败后也不能重新发图。
+    const failure = snapshot.protocol === 'minimax-h3-image' && !(e instanceof ProviderError)
+      ? new ProviderError('unknown', 'MiniMax 已返回生成结果，但本地保存未完成，请核对任务')
+      : e;
+    await failJob(jobId, attempt, failure);
   }
 }
 

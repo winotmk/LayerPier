@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { GenerateParams, JobDTO, JobStatus } from '@aiw/contracts';
+import type { GenerateParams, JobDTO, JobStatus, Protocol } from '@aiw/contracts';
 import { CreateJobSchema } from '@aiw/contracts';
 import { err, validateParamsForModel } from '@aiw/domain';
 import type { AppContext } from '../context.js';
@@ -15,7 +15,7 @@ export type JobSnapshot = {
   modelExternalId: string;
   channelId: string;
   channelName: string;
-  protocol: 'openai-images' | 'gemini' | 'mock';
+  protocol: Protocol;
   adapterVersion: string;
   modelRevisionId: string;
   baseUrl: string;

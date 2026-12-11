@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { io, type Socket } from 'socket.io-client';
 import { ClientEvents, ServerEvents, type ProjectEvent } from '@aiw/contracts';
 import { api, ApiError } from '../lib/api';
@@ -25,14 +26,30 @@ export function emitPresence(projectId: string, selection: string[], cursor: { x
 }
 
 export function useProjectSync(projectId: string | undefined) {
-  const socketRef = useRef<Socket | null>(null);
+  const queryClient = useQueryClient();
 
   useEffect(() => {
     if (!projectId) return;
     const store = useCanvasStore;
+    if (store.getState().projectId !== projectId) store.getState().reset();
     let disposed = false;
     const buffer: ProjectEvent[] = [];
     let snapshotReady = false;
+
+    const applyEvent = (event: ProjectEvent) => {
+      const state = store.getState();
+      if (event.seq <= state.headSeq) return;
+      state.applyEvent(event);
+      if (event.kind === 'job.updated') {
+        void queryClient.invalidateQueries({ queryKey: ['jobs', projectId] });
+        const payload = event.payload as { status?: string; nodeId?: string };
+        if (payload.status === 'succeeded' || payload.status === 'partial') {
+          // Worker 事件只包含结果 ID，当前版本与缩略图从快照读取。
+          void state.reloadSnapshot();
+          if (payload.nodeId) void queryClient.invalidateQueries({ queryKey: ['versions', payload.nodeId] });
+        }
+      }
+    };
 
     const fetchMissing = async () => {
       const state = store.getState();
@@ -47,7 +64,7 @@ export function useProjectSync(projectId: string | undefined) {
           await store.getState().reloadSnapshot();
           return;
         }
-        for (const event of res.events) store.getState().applyEvent(event);
+        for (const event of res.events) applyEvent(event);
       } catch (e) {
         if (e instanceof ApiError && (e.status === 409 || (e.details as { resetRequired?: boolean } | undefined)?.resetRequired)) {
           await store.getState().reloadSnapshot();
@@ -62,12 +79,11 @@ export function useProjectSync(projectId: string | undefined) {
           api.get<{ id: string; title: string; ownerId: string }>(`/projects/${projectId}`).catch(() => null)
         ]);
         if (disposed) return;
-        store.getState().loadSnapshot(snapshot, info?.title ?? '', info?.ownerId ?? null);
+        store.getState().loadSnapshot(snapshot, snapshot.title ?? info?.title ?? '', info?.ownerId ?? null);
         snapshotReady = true;
-        for (const event of buffer) {
-          if (event.seq > store.getState().headSeq) store.getState().applyEvent(event);
-        }
+        for (const event of buffer.sort((a, b) => a.seq - b.seq)) applyEvent(event);
         buffer.length = 0;
+        void fetchMissing();
       } catch (e) {
         if (disposed) return;
         const message = e instanceof ApiError ? e.message : '项目加载失败';
@@ -76,12 +92,12 @@ export function useProjectSync(projectId: string | undefined) {
     };
 
     const socket = io({ path: '/socket.io', withCredentials: true, transports: ['websocket', 'polling'] });
-    socketRef.current = socket;
     activeSocket = socket;
 
     socket.on('connect', () => {
       if (disposed) return;
       store.getState().setConnected(true);
+      store.getState().setOnline(navigator.onLine);
       socket.emit(ClientEvents.projectJoin, { projectId, lastSeq: store.getState().headSeq });
     });
 
@@ -102,7 +118,7 @@ export function useProjectSync(projectId: string | undefined) {
         buffer.push(event);
         return;
       }
-      store.getState().applyEvent(event);
+      applyEvent(event);
     });
 
     socket.on(ServerEvents.presenceChanged, (payload: { projectId: string; users: ProjectEvent extends never ? never : any[] }) => {
@@ -123,11 +139,12 @@ export function useProjectSync(projectId: string | undefined) {
 
     socket.on(ServerEvents.syncHead, (payload: { headSeq: number }) => {
       if (disposed) return;
+      store.getState().setOnline(navigator.onLine);
       if (payload.headSeq > store.getState().headSeq) void fetchMissing();
     });
 
     socket.on(ServerEvents.catalogChanged, () => {
-      window.dispatchEvent(new CustomEvent('aiw:catalog-changed'));
+      void queryClient.invalidateQueries({ queryKey: ['catalog'] });
     });
 
     void loadSnapshot();
@@ -136,6 +153,9 @@ export function useProjectSync(projectId: string | undefined) {
       const state = store.getState();
       if (state.myLeaseId) void state.renewLeases();
     }, 10_000);
+    const syncTimer = window.setInterval(() => {
+      if (snapshotReady && !socket.connected && navigator.onLine) void fetchMissing();
+    }, 4000);
 
     const onOnline = () => store.getState().setOnline(true);
     const onOffline = () => store.getState().setOnline(false);
@@ -145,6 +165,7 @@ export function useProjectSync(projectId: string | undefined) {
     return () => {
       disposed = true;
       window.clearInterval(renewTimer);
+      window.clearInterval(syncTimer);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       try {
@@ -153,9 +174,8 @@ export function useProjectSync(projectId: string | undefined) {
         /* 忽略离开失败 */
       }
       socket.disconnect();
-      socketRef.current = null;
       if (activeSocket === socket) activeSocket = null;
       void store.getState().releaseLease();
     };
-  }, [projectId]);
+  }, [projectId, queryClient]);
 }

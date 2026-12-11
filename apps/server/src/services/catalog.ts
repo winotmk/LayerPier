@@ -1,4 +1,4 @@
-import type { CatalogModel, CatalogResponse, ModelCapabilities } from '@aiw/contracts';
+import type { CatalogModel, CatalogResponse, ModelCapabilities, Protocol } from '@aiw/contracts';
 import type { AppContext } from '../context.js';
 
 export interface ModelRow {
@@ -6,7 +6,7 @@ export interface ModelRow {
   alias: string;
   channel_id: string;
   channel_name: string;
-  protocol: 'openai-images' | 'gemini' | 'mock';
+  protocol: Protocol;
   external_id: string;
   capabilities: ModelCapabilities;
   defaults: Record<string, unknown>;
@@ -32,6 +32,7 @@ export const MODEL_SELECT = `
 const TRANSFER_NOTE: Record<string, string> = {
   'openai-images': '提示词与参考图将发送到该渠道配置的服务地址',
   gemini: '提示词与参考图将发送到 Google Gemini 服务',
+  'minimax-h3-image': '提示词与参考图将发送到 MiniMax 图像服务',
   mock: '仅开发与测试使用的模拟服务，不会产生真实费用'
 };
 

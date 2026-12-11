@@ -22,21 +22,21 @@ export function LoginPage() {
     retry: false
   });
 
-  useEffect(() => {
-    if (session.status === 'authenticated') navigate('/projects', { replace: true });
-  }, [session.status, navigate]);
-
   const returnTo = params.get('return') ?? '/projects';
   const errorMessage = params.get('message');
   const errorCode = params.get('error');
   const traceId = params.get('traceId');
+
+  useEffect(() => {
+    if (session.status === 'authenticated') navigate(returnTo, { replace: true });
+  }, [session.status, navigate, returnTo]);
 
   const devLogin = async () => {
     setSubmitting(true);
     setError(null);
     try {
       await api.post('/auth/dev/login', { openId: openId.trim(), displayName: displayName.trim() || undefined });
-      navigate(returnTo, { replace: true });
+      await session.refresh();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : '模拟登录失败');
     } finally {

@@ -22,6 +22,7 @@ import type { ConflictState, DraftState, PendingCommand, SaveState, UndoEntry } 
 /** 服务端快照：契约之外的 statuses 与 leases 由服务端附带。 */
 export interface ProjectSnapshot {
   projectId: string;
+  title?: string;
   headSeq: number;
   nodes: NodeDTO[];
   edges: EdgeDTO[];
@@ -92,7 +93,7 @@ export interface CanvasState {
   setLease: (lease: Lease | null, nodeId: string) => void;
   applyEvent: (event: ProjectEvent) => void;
   enqueue: (type: CommandType, payload: Record<string, unknown>, options?: EnqueueOptions) => Promise<CommandResult>;
-  flushNode: (nodeId: string) => Promise<void>;
+  flushNode: (nodeId: string) => Promise<boolean>;
   setDraft: (nodeId: string, patch: Partial<DraftState>) => void;
   clearDraft: (nodeId: string) => void;
   acquireLease: (nodeIds: string[]) => Promise<boolean>;
@@ -190,7 +191,11 @@ function applySuccess(
   result: CommandResult
 ) {
   const state = get();
-  const graph = applyChanges(graphOf(state), (result.changes ?? []) as Change[]);
+  if (!state.pending.some((item) => item.opId === cmd.opId)) return;
+  const hasGap = result.headSeq > state.headSeq + 1;
+  const graph = result.headSeq <= state.headSeq
+    ? graphOf(state)
+    : applyChanges(graphOf(state), (result.changes ?? []) as Change[]);
   const pending = state.pending.filter((c) => c.opId !== cmd.opId);
 
   let undoStack = state.undoStack;
@@ -220,6 +225,7 @@ function applySuccess(
   });
   cmd.resolve?.(result);
   get().recomputeStatuses();
+  if (hasGap) void get().reloadSnapshot();
 }
 
 async function applyFailure(
@@ -229,6 +235,7 @@ async function applyFailure(
   error: unknown
 ): Promise<boolean> {
   const state = get();
+  if (!state.pending.some((item) => item.opId === cmd.opId)) return true;
 
   if (error instanceof ApiError && error.isNetwork) {
     // 网络中断：保留命令与草稿，恢复后按修订号比对再重发
@@ -237,6 +244,7 @@ async function applyFailure(
       saveState: 'offline',
       saveMessage: '网络中断，修改已暂存本地，恢复连接后会继续同步'
     });
+    cmd.reject?.(error);
     return false;
   }
 
@@ -254,8 +262,10 @@ async function applyFailure(
     } catch {
       /* 回执查询失败按冲突处理 */
     }
+    const fresh = get();
+    if (!fresh.pending.some((item) => item.opId === cmd.opId)) return true;
     set({
-      pending: state.pending.filter((c) => c.opId !== cmd.opId),
+      pending: fresh.pending.filter((c) => c.opId !== cmd.opId),
       saveState: 'conflict',
       saveMessage: apiError.message,
       conflict: {
@@ -411,7 +421,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
   setOnline: (online) => {
     const state = get();
-    if (state.online === online) return;
+    if (state.online === online && (!online || state.saveState !== 'offline')) return;
     set({
       online,
       saveState: online ? (state.pending.length ? 'saving' : 'saved') : 'offline',
@@ -435,6 +445,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         });
         if (stale.length) {
           const first = stale[0]!;
+          for (const cmd of stale) cmd.reject?.(new Error('离线期间的修改与远端内容不一致'));
           set({
             pending: fresh.pending.filter((c) => !stale.some((s) => s.opId === c.opId)),
             saveState: 'conflict',
@@ -496,6 +507,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
   applyEvent: (event) => {
     const state = get();
+    if (state.projectId !== event.projectId) return;
     if (event.seq <= state.headSeq) return;
     if (event.seq > state.headSeq + 1) {
       void get().reloadSnapshot();
@@ -564,29 +576,33 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   },
 
   flushNode: async (nodeId) => {
-    const state = get();
-    const draft = state.drafts[nodeId];
-    const node = state.nodes.find((n) => n.id === nodeId);
-    if (!draft || !node) return;
-    if (draft.name === node.name && draft.modelId === node.modelId && isEqualParams(draft.params, node.params)) {
-      const drafts = { ...state.drafts };
-      delete drafts[nodeId];
-      set({ drafts });
-      return;
+    const projectId = get().projectId;
+    while (get().projectId === projectId) {
+      const state = get();
+      const node = state.nodes.find((n) => n.id === nodeId && !n.deletedAt);
+      if (!node || !state.online || state.saveState === 'offline') return false;
+      const draft = state.drafts[nodeId];
+      const pending = state.pending.find((cmd) => cmd.type === 'node.patch' && cmd.payload.nodeId === nodeId);
+      try {
+        if (pending?.promise) {
+          await pending.promise;
+        } else if (!draft) {
+          return true;
+        } else if (draft.name === node.name && draft.modelId === node.modelId && isEqualParams(draft.params, node.params)) {
+          state.clearDraft(nodeId);
+          return true;
+        } else {
+          await state.enqueue(
+            'node.patch',
+            { nodeId, name: draft.name, params: draft.params, modelId: draft.modelId },
+            { expectedRevs: { [nodeId]: node.contentRev }, label: '保存参数', draftToken: draft.updatedAt }
+          );
+        }
+      } catch {
+        return false;
+      }
     }
-    const hasPending = state.pending.some(
-      (c) => c.type === 'node.patch' && String((c.payload as Record<string, unknown>).nodeId) === nodeId
-    );
-    const expectedRevs = hasPending ? {} : { [nodeId]: node.contentRev };
-    try {
-      await get().enqueue(
-        'node.patch',
-        { nodeId, name: draft.name, params: draft.params, modelId: draft.modelId },
-        { expectedRevs, label: '保存参数', draftToken: draft.updatedAt }
-      );
-    } catch {
-      /* 失败状态已在 store 中记录 */
-    }
+    return false;
   },
 
   setDraft: (nodeId, patch) => {
@@ -601,16 +617,19 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     set({
       drafts: {
         ...state.drafts,
-        [nodeId]: { ...base, ...patch, updatedAt: Date.now() }
+        [nodeId]: { ...base, ...patch, updatedAt: Math.max(Date.now(), (state.drafts[nodeId]?.updatedAt ?? 0) + 1) }
       }
     });
     get().recomputeStatuses();
   },
 
   clearDraft: (nodeId) => {
-    const drafts = { ...get().drafts };
+    const state = get();
+    const drafts = { ...state.drafts };
     delete drafts[nodeId];
-    set({ drafts });
+    const clearedLastError = state.saveState === 'error' && !state.pending.length && !Object.keys(drafts).length;
+    set(clearedLastError ? { drafts, saveState: 'saved', saveMessage: null } : { drafts });
+    get().recomputeStatuses();
   },
 
   acquireLease: async (nodeIds) => {
@@ -691,12 +710,17 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     } catch {
       /* 释放失败不影响本地状态 */
     }
-    const leases = { ...state.leases };
+    const fresh = get();
+    if (fresh.projectId !== state.projectId || fresh.myLeaseId !== state.myLeaseId) return;
+    const leases = { ...fresh.leases };
     for (const nodeId of state.myLeaseNodes) delete leases[nodeId];
     set({ leases, myLeaseId: null, myLeaseNodes: [] });
   },
 
-  setSelection: (ids) => set({ selection: ids }),
+  setSelection: (ids) => {
+    const previous = get().selection;
+    if (ids.length !== previous.length || ids.some((id, index) => id !== previous[index])) set({ selection: ids });
+  },
 
   setHighlight: (ids) => set({ highlight: ids }),
 
@@ -784,6 +808,9 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   },
 
   connectNodes: async (sourceId, targetId) => {
+    if (get().drafts[targetId] && !(await get().flushNode(targetId))) {
+      return get().saveMessage ?? '请先保存生图节点参数';
+    }
     const state = get();
     try {
       const { position } = validateConnect({
@@ -915,16 +942,26 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     if (!projectId) return;
     try {
       const snapshot = await api.get<ProjectSnapshot>(`/projects/${projectId}/snapshot`);
-      const info = await api.get<{ id: string; title: string; ownerId: string }>(`/projects/${projectId}`).catch(() => null);
-      const keepDrafts = get().drafts;
-      get().loadSnapshot(snapshot, info?.title ?? get().title, info?.ownerId ?? get().ownerId);
-      set({ drafts: keepDrafts });
+      const state = get();
+      if (state.projectId !== projectId || snapshot.headSeq < state.headSeq) return;
+      set({
+        nodes: snapshot.nodes,
+        edges: snapshot.edges,
+        versions: snapshot.versions,
+        headSeq: snapshot.headSeq,
+        role: snapshot.role,
+        archived: snapshot.archived,
+        title: snapshot.title ?? state.title,
+        selection: state.selection.filter((id) => snapshot.nodes.some((n) => n.id === id && !n.deletedAt))
+      });
+      get().recomputeStatuses();
     } catch {
       /* 重新加载失败时保持当前视图 */
     }
   },
 
-  reset: () =>
+  reset: () => {
+    for (const cmd of get().pending) cmd.reject?.(new Error('项目已切换'));
     set({
       projectId: null,
       title: '',
@@ -948,13 +985,15 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       leases: {},
       myLeaseId: null,
       myLeaseNodes: [],
+      connected: false,
       undoStack: [],
       redoStack: [],
       loaded: false,
       serverStatuses: [],
-      me: null,
+      statuses: {},
       display: { nodes: [], edges: [], versions: [], title: '' }
-    })
+    });
+  }
 }));
 
 function omitKey(source: Record<string, number> | undefined, key: string): Record<string, number> | undefined {
@@ -980,7 +1019,7 @@ export async function flushAllDrafts(): Promise<boolean> {
   const state = useCanvasStore.getState();
   const ids = Object.keys(state.drafts);
   for (const nodeId of ids) {
-    await state.flushNode(nodeId);
+    if (!(await state.flushNode(nodeId))) return false;
   }
   return waitForPending();
 }

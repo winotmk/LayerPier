@@ -32,7 +32,7 @@ ai-image-workbench/
 │  ├─ contracts/     # Zod 契约：命令信封、事件、DTO、Socket 事件名
 │  ├─ domain/        # 纯领域逻辑：图规则、权限、失效计算、能力校验、SHA-256
 │  ├─ db/            # 迁移与连接池（PostgreSQL）
-│  ├─ providers/     # 供应商适配器：mock / openai-images / gemini
+│  ├─ providers/     # 供应商适配器：mock / openai-images / gemini / minimax-h3-image
 │  ├─ storage/       # 图片读写与格式校验（Sharp）
 │  └─ testkit/       # 测试夹具与模拟上游
 ├─ deploy/           # 部署脚本：init / backup / restore / verify
@@ -69,36 +69,44 @@ Windows PowerShell 下用 `pnpm.cmd`，其他平台用 `pnpm`。下文统一写�
 
 ## 最短启动（本地开发）
 
-1. 准备 PostgreSQL 17，建库 `aiw` 与用户 `aiw`。
-2. 复制环境模板并按需修改：
+1. 准备 PostgreSQL 17，建库 `aiw` 与用户 `aiw`。也可以用 Docker 启动一个本机开发库：
 
    ```bash
-   cp .env.example .env
-   # Windows PowerShell: Copy-Item .env.example .env
+   docker run --name layerpier-db --rm -d -p 127.0.0.1:5432:5432 -e POSTGRES_USER=aiw -e POSTGRES_PASSWORD=aiw -e POSTGRES_DB=aiw postgres:17-alpine
    ```
 
-   开发模式可以保留默认的 `NODE_ENV=development`、`SESSION_SECRET`、`PROVIDER_MASTER_KEY`（代码内有仅限开发的占位值），并设置 `AIW_DEV_MOCK_AUTH=true` 以使用模拟身份登录。
-3. 初始化数据库：
+2. 安装依赖，并在要启动应用的终端设置开发环境变量。以下命令适用于 PowerShell，其他 shell 可用 `export` 设置相同变量。
 
-   ```bash
-   pnpm migrate
+   ```powershell
+   corepack pnpm install --frozen-lockfile
+   $env:NODE_ENV = 'development'
+   $env:AIW_DEV_MOCK_AUTH = 'true'
+   $env:DATABASE_URL = 'postgres://aiw:aiw@127.0.0.1:5432/aiw'
+   $env:PUBLIC_ORIGIN = 'http://localhost:5173'
    ```
 
-4. 写入一个本地模拟渠道与模型（配合 `packages/testkit` 的模拟上游）：
+3. 初始化数据库，发布本地模拟生图模型。
 
-   ```bash
-   pnpm --filter @aiw/server cli seed-dev --mock-base-url http://127.0.0.1:8790
+   ```powershell
+   corepack pnpm migrate
+   corepack pnpm --filter @aiw/server cli seed-dev --mock-base-url http://127.0.0.1:8790
    ```
 
-   模拟上游可用 `pnpm --filter @aiw/testkit mock-upstream` 启动（默认监听 127.0.0.1:8790）。
-5. 启动全部进程：
+4. 在另一个终端启动模拟服务。它返回测试图片，可用于检查文生图和参考图流程。
 
-   ```bash
-   pnpm dev
+   ```powershell
+   corepack pnpm --filter @aiw/testkit mock-upstream
    ```
 
-   前端默认 `http://localhost:5173`，API 默认 `http://localhost:8080`。
-6. 用模拟身份登录（需 `AIW_DEV_MOCK_AUTH=true`）：打开 `/api/v1/auth/dev/login` 之前先在登录页选择模拟身份，服务端会返回 `userId` 与 `csrfToken`。
+5. 回到步骤 2 的终端启动应用。
+
+   ```powershell
+   corepack pnpm dev
+   ```
+
+6. 打开 [本地工作台](http://localhost:5173)，选择「模拟登录」，新建项目后可粘贴图片或创建生图节点。接入真实供应商时，在管理后台配置渠道并发布模型，见 [管理员手册](docs/admin-manual.md)。
+
+接入 MiniMax 时，渠道协议选「MiniMax H3 图像」，地址填 `https://api.minimax.cn/v1`，通过渠道的密钥表单保存 API Key。以 `MiniMax-H3-Image` 为模型 ID 发布后，就能在生图节点选择它。文生图和参考图编辑分别使用 MiniMax 的对应接口。[MiniMax 文生图](https://platform.minimax.cn/docs/api-reference/image-generation-h3-generations) · [MiniMax 图片编辑](https://platform.minimax.cn/docs/api-reference/image-generation-h3-edits)
 
 ## 生产初始化
 

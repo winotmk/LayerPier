@@ -385,4 +385,68 @@ describe('M2 画布与保存', () => {
     const list = statuses.json().data as Array<{ nodeId: string; kind: string }>;
     expect(list.find((s) => s.nodeId === genId)).toBeDefined();
   });
+
+  it('导入素材时，节点与图片版本在同一命令中保存', async () => {
+    if (!t) return;
+    const nodeId = opId();
+    const payload = { id: nodeId, type: 'asset', x: 150, y: 900 };
+    const missing = await command(owner, {
+      type: 'node.create',
+      payload: { ...payload, fileId: opId() }
+    });
+    expect(missing.statusCode).toBe(404);
+    const afterFailure = await t.ctx.pool.query('select id from nodes where id = $1', [nodeId]);
+    expect(afterFailure.rowCount).toBe(0);
+
+    const uploaded = await upload(owner, await makePng(180, 120), 'clipboard.png');
+    expect(uploaded.statusCode).toBe(201);
+    const fileId = uploaded.json().data.id as string;
+    const request = { opId: opId(), type: 'node.create', payload: { ...payload, fileId } };
+    const created = await command(owner, request);
+    expect(created.statusCode).toBe(200);
+    const changes = created.json().data.changes;
+    const version = changes.find((change: { op: string }) => change.op === 'version.created').version;
+    const node = changes.find((change: { op: string }) => change.op === 'node.upsert').node;
+    expect(node.currentVersionId).toBe(version.id);
+    expect(version).toMatchObject({ number: 1, nodeId, fileId });
+
+    const replay = await command(owner, request);
+    expect(replay.statusCode).toBe(200);
+    const versions = await t.ctx.pool.query('select id from versions where node_id = $1', [nodeId]);
+    expect(versions.rows).toEqual([{ id: version.id }]);
+  });
+
+  it('生图输入默认最多五张，节点可以设置更低的上限', async () => {
+    if (!t) return;
+    const sources: Array<{ sourceId: string }> = [];
+    for (let index = 0; index < 6; index += 1) {
+      const id = opId();
+      const asset = await command(owner, { type: 'node.create', payload: { id, type: 'asset', x: 0, y: index * 240 } });
+      expect(asset.statusCode).toBe(200);
+      sources.push({ sourceId: id });
+    }
+    const targetId = opId();
+    const node = { id: targetId, type: 'generate', x: 350, y: 0 };
+    const tooMany = await command(owner, { type: 'node.createWithInputs', payload: { node, inputs: sources } });
+    expect(tooMany.statusCode).toBe(422);
+    const created = await command(owner, { type: 'node.createWithInputs', payload: { node, inputs: sources.slice(0, 5) } });
+    expect(created.statusCode).toBe(200);
+    const extra = await command(owner, { type: 'edge.connect', payload: { ...sources[5], targetId } });
+    expect(extra.statusCode).toBe(422);
+    const smaller = await command(owner, { type: 'node.patch', payload: { nodeId: targetId, params: { referenceLimit: 4 } } });
+    expect(smaller.statusCode).toBe(422);
+
+    const limitedId = opId();
+    const limited = await command(owner, {
+      type: 'node.createWithInputs',
+      payload: { node: { ...node, id: limitedId, params: { referenceLimit: 2 } }, inputs: sources.slice(0, 2) }
+    });
+    expect(limited.statusCode).toBe(200);
+    const limitHit = await command(owner, { type: 'edge.connect', payload: { ...sources[2], targetId: limitedId } });
+    expect(limitHit.statusCode).toBe(422);
+    const expanded = await command(owner, { type: 'node.patch', payload: { nodeId: limitedId, params: { referenceLimit: 3 } } });
+    expect(expanded.statusCode).toBe(200);
+    const connected = await command(owner, { type: 'edge.connect', payload: { ...sources[2], targetId: limitedId } });
+    expect(connected.statusCode).toBe(200);
+  });
 });

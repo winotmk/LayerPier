@@ -1,6 +1,7 @@
 import {
   Background,
   BackgroundVariant,
+  ConnectionLineType,
   ConnectionMode,
   ReactFlow,
   ReactFlowProvider,
@@ -17,19 +18,28 @@ import {
   type OnSelectionChangeParams
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import { ImagePlus, Maximize, Minus, Plus, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { FileDTO } from '@aiw/contracts';
+import type { CatalogModel, FileDTO, NodeType } from '@aiw/contracts';
 import { api } from '../../lib/api';
 import { uuid } from '../../lib/ids';
 import { useCanvasStore } from '../../state/canvas';
 import { emitDragPreview, emitPresence } from '../../hooks/useProjectSync';
 import { onUploadRequest } from '../../lib/uploadBus';
 import { AssetNode, GenerateNode, NoteNode } from './nodes';
-import { WorkbenchEdge } from './edges';
-import { useToast } from '../ui';
+import { NodePicker } from './NodePicker';
+import { WorkbenchEdge, type EdgeStyle } from './edges';
+import { Button, useToast } from '../ui';
 import { useWorkbench } from './context';
 
 const EMPTY_DATA: Record<string, unknown> = {};
+const NODE_NAMES: Record<NodeType, string> = { asset: '图片素材', generate: '生图', note: '便签' };
+const IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp';
+const IMAGE_GAP_X = 294;
+const IMAGE_GAP_Y = 240;
+
+type Point = { x: number; y: number };
+export interface NodePickerPosition { point?: Point }
 
 const nodeTypes = {
   asset: AssetNode,
@@ -44,6 +54,10 @@ const edgeTypes = {
 export interface CanvasViewProps {
   projectId: string;
   canEdit: boolean;
+  models: CatalogModel[];
+  edgeStyle: EdgeStyle;
+  nodePicker: NodePickerPosition | null;
+  onNodePickerChange: (position: NodePickerPosition | null) => void;
   onSelectionChange?: (ids: string[]) => void;
 }
 
@@ -53,23 +67,49 @@ function findNodeIdAt(x: number, y: number): string | null {
   return holder?.dataset.nodeId ?? null;
 }
 
-export function CanvasView({ projectId, canEdit, onSelectionChange }: CanvasViewProps) {
+function isImageFile(file: File) {
+  return file.type.startsWith('image/') || (!file.type && /\.(png|jpe?g|webp)$/i.test(file.name));
+}
+
+function isEditingText(target: EventTarget | null) {
+  return target instanceof HTMLElement && (target.isContentEditable || Boolean(target.closest('input, textarea, select, [role="dialog"]')));
+}
+
+function ZoomControls() {
+  const { zoom } = useViewport();
+  const { zoomIn, zoomOut, fitView } = useReactFlow();
+  return (
+    <div className="ml-auto flex h-8 items-center gap-1">
+      <Button size="sm" variant="ghost" aria-label="缩小" onClick={() => void zoomOut({ duration: 150 })}><Minus size={13} /></Button>
+      <span className="w-11 text-center text-[11px] font-medium tabular-nums text-muted">{Math.round(zoom * 100)}%</span>
+      <Button size="sm" variant="ghost" aria-label="放大" onClick={() => void zoomIn({ duration: 150 })}><Plus size={13} /></Button>
+      <span className="mx-0.5 h-4 w-px bg-line" />
+      <Button size="sm" variant="ghost" aria-label="适配画布" onClick={() => void fitView({ padding: 0.2, duration: 200 })}><Maximize size={13} /></Button>
+    </div>
+  );
+}
+
+export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, onNodePickerChange, onSelectionChange }: CanvasViewProps) {
   const store = useCanvasStore;
   const toast = useToast();
   const workbench = useWorkbench();
-  const { screenToFlowPosition, setViewport, fitView } = useReactFlow();
-  const viewport = useViewport();
+  const { screenToFlowPosition, fitView, getNodesBounds, getViewport } = useReactFlow();
 
   const display = useCanvasStore((s) => s.display);
   const selection = useCanvasStore((s) => s.selection);
   const presence = useCanvasStore((s) => s.presence);
   const myId = useCanvasStore((s) => s.me?.id ?? '');
+  const dragPositions = useCanvasStore((s) => s.dragPositions);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const dragRef = useRef<{ dragId: string; ids: string[]; start: Map<string, { x: number; y: number }>; origin: { x: number; y: number } } | null>(null);
+  const fitInitially = useRef(display.nodes.some((node) => !node.deletedAt));
+  const pointerRef = useRef<Point | null>(null);
+  const dragRef = useRef<{ dragId: string; ids: string[]; start: Map<string, Point> } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const uploadTargetRef = useRef<string | null>(null);
-  const [emptyHint, setEmptyHint] = useState(false);
+  const uploadTargetRef = useRef<{ nodeId: string | null; point?: Point }>({ nodeId: null });
+  const dragDepth = useRef(0);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [importing, setImporting] = useState(0);
 
   /* ---------- 受控图 ---------- */
   const related = useMemo(() => {
@@ -94,12 +134,12 @@ export function CanvasView({ projectId, canEdit, onSelectionChange }: CanvasView
         .map((n) => ({
           id: n.id,
           type: n.type,
-          position: { x: n.x, y: n.y },
+          position: dragPositions[n.id] ?? { x: n.x, y: n.y },
           data: EMPTY_DATA,
           selected: selection.includes(n.id),
           draggable: canEdit
         })),
-    [display.nodes, selection, canEdit]
+    [display.nodes, selection, canEdit, dragPositions]
   );
 
   const flowEdges: Edge[] = useMemo(
@@ -111,31 +151,56 @@ export function CanvasView({ projectId, canEdit, onSelectionChange }: CanvasView
           source: e.sourceId,
           target: e.targetId,
           sourceHandle: 'out',
-          targetHandle: 'in',
+          targetHandle: `in-${e.id}`,
           type: 'workbench',
+          data: { lineStyle: edgeStyle },
           selected: related.edgeIds.has(e.id)
         })),
-    [display.edges, related]
+    [display.edges, related, edgeStyle]
   );
 
-  /* ---------- 滚轮以光标为中心缩放 ---------- */
   useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const rect = container.getBoundingClientRect();
-      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
-      const nextZoom = Math.min(3, Math.max(0.15, viewport.zoom * factor));
-      const px = event.clientX - rect.left;
-      const py = event.clientY - rect.top;
-      const x = (px - viewport.x) / viewport.zoom;
-      const y = (py - viewport.y) / viewport.zoom;
-      setViewport({ x: px - x * nextZoom, y: py - y * nextZoom, zoom: nextZoom });
+    const canvas = containerRef.current;
+    if (!canvas) return;
+    let width = canvas.clientWidth;
+    let height = canvas.clientHeight;
+    let frame = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      const next = entry.contentRect;
+      const shrank = next.width < width - 1 || next.height < height - 1;
+      width = next.width;
+      height = next.height;
+      if (!shrank || width < 100 || height < 100) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const state = store.getState();
+        if (!state.selection.length) return;
+        const selected = new Set(state.selection);
+        const nearby = new Set(selected);
+        for (const edge of state.display.edges) {
+          if (!edge.deletedAt && (selected.has(edge.sourceId) || selected.has(edge.targetId))) {
+            nearby.add(edge.sourceId);
+            nearby.add(edge.targetId);
+          }
+        }
+        const bounds = getNodesBounds([...nearby]);
+        const viewport = getViewport();
+        const left = bounds.x * viewport.zoom + viewport.x;
+        const top = bounds.y * viewport.zoom + viewport.y;
+        const margin = 18;
+        if (left >= margin && top >= margin &&
+          left + bounds.width * viewport.zoom <= width - margin &&
+          top + bounds.height * viewport.zoom <= height - margin) return;
+        void fitView({ nodes: [...nearby].map((id) => ({ id })), padding: 0.16, maxZoom: viewport.zoom, duration: 160 });
+      });
+    });
+    observer.observe(canvas);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
     };
-    container.addEventListener('wheel', onWheel, { passive: false });
-    return () => container.removeEventListener('wheel', onWheel);
-  }, [viewport, setViewport]);
+  }, [fitView, getNodesBounds, getViewport, store]);
 
   /* ---------- 在线状态广播 ---------- */
   useEffect(() => {
@@ -180,43 +245,59 @@ export function CanvasView({ projectId, canEdit, onSelectionChange }: CanvasView
     store.getState().setHighlight([...related.nodeIds]);
   }, [related, store]);
 
+  const insertionPoint = useCallback((point?: Point): Point => {
+    if (point) return screenToFlowPosition(point);
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    const center = screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+    return { x: center.x - 128, y: center.y - 95 };
+  }, [screenToFlowPosition]);
+
+  const createNode = useCallback(async (type: NodeType, point?: Point, sourceId?: string) => {
+    if (!canEdit || store.getState().projectId !== projectId) return;
+    const origin = insertionPoint(point);
+    const composerOffset = type === 'generate' && !point ? 65 : 0;
+    const compatible = type === 'generate' ? models.filter((model) =>
+      sourceId ? model.capabilities.imageToImage : model.capabilities.textToImage) : [];
+    const model = compatible[0];
+    const id = uuid();
+    const node = {
+      id,
+      type,
+      name: NODE_NAMES[type],
+      x: Math.round(origin.x),
+      y: Math.round(origin.y - composerOffset),
+      params: type === 'generate' ? { count: 1, ...model?.defaults, prompt: '' } : type === 'note' ? { text: '' } : {},
+      modelId: model?.id
+    };
+    const options = { label: `新建${node.name}节点` };
+    try {
+      if (sourceId) {
+        await store.getState().enqueue('node.createWithInputs', { node, inputs: [{ sourceId, mode: 'follow' }] }, options);
+      } else {
+        await store.getState().enqueue('node.create', node, options);
+      }
+      if (store.getState().projectId === projectId) store.getState().setSelection([id]);
+    } catch (error) {
+      toast.push(error instanceof Error ? error.message : '无法添加节点', 'danger');
+    }
+  }, [canEdit, insertionPoint, models, projectId, store, toast]);
+
   /* ---------- 拖线到空白处：快捷创建已连接的生图节点 ---------- */
   const onConnectEnd = useCallback<OnConnectEnd>(
-    async (event, connectionState) => {
-      if (!canEdit) return;
-      if (connectionState.toNode || connectionState.isValid) return;
+    (event, connectionState) => {
+      if (connectionState.toNode || connectionState.isValid || connectionState.fromHandle?.type !== 'source') return;
       const sourceId = connectionState.fromNode?.id;
       if (!sourceId) return;
-      const point =
-        'clientX' in event
-          ? { x: event.clientX, y: event.clientY }
-          : { x: event.touches[0]?.clientX ?? 0, y: event.touches[0]?.clientY ?? 0 };
-      const position = screenToFlowPosition(point);
-      const nodeId = uuid();
-      try {
-        await store.getState().enqueue(
-          'node.create',
-          {
-            id: nodeId,
-            type: 'generate',
-            name: '生图',
-            x: Math.round(position.x),
-            y: Math.round(position.y),
-            params: { prompt: '', count: 1 }
-          },
-          { label: '快捷创建生图节点' }
-        );
-        await store.getState().enqueue(
-          'edge.connect',
-          { id: uuid(), sourceId, targetId: nodeId, position: 0, mode: 'follow' },
-          { label: '连接参考图' }
-        );
-        toast.push('已创建连接的生图节点', 'ok');
-      } catch {
-        /* 错误已在顶部提示 */
+      const pointer = 'clientX' in event ? event : event.changedTouches[0];
+      if (!pointer) return;
+      const point = { x: pointer.clientX, y: pointer.clientY };
+      const target = document.elementFromPoint(point.x, point.y);
+      if (target?.classList.contains('react-flow__pane') && containerRef.current?.contains(target)) {
+        void createNode('generate', point, sourceId);
       }
     },
-    [canEdit, screenToFlowPosition, store, toast]
+    [createNode]
   );
 
   /* ---------- 连线 ---------- */
@@ -243,8 +324,7 @@ export function CanvasView({ projectId, canEdit, onSelectionChange }: CanvasView
       dragRef.current = {
         dragId: uuid(),
         ids,
-        start,
-        origin: { x: node.position.x, y: node.position.y }
+        start
       };
       await store.getState().acquireLease(ids);
     },
@@ -292,168 +372,129 @@ export function CanvasView({ projectId, canEdit, onSelectionChange }: CanvasView
     [projectId, store]
   );
 
-  /* ---------- 文件拖放 ---------- */
-  const uploadFile = useCallback(
-    async (file: File): Promise<FileDTO | null> => {
-      const form = new FormData();
-      form.append('file', file);
-      try {
-        return await api.upload<FileDTO>(`/projects/${projectId}/files`, form);
-      } catch (e) {
-        const message = e instanceof Error ? e.message : '上传失败';
-        toast.push(`上传失败：${message}`, 'danger');
-        return null;
-      }
-    },
-    [projectId, toast]
-  );
-
-  const createAssetNode = useCallback(
-    async (file: File, x: number, y: number): Promise<string | null> => {
-      const uploaded = await uploadFile(file);
-      if (!uploaded) return null;
-      const nodeId = uuid();
-      try {
-        await store.getState().enqueue(
-          'node.create',
-          { id: nodeId, type: 'asset', name: file.name.slice(0, 40) || '素材', x: Math.round(x), y: Math.round(y), params: {} },
-          { label: '新建素材节点' }
-        );
-      } catch {
-        return null;
-      }
-      const fileId = uploaded.id;
-      try {
-        await store.getState().enqueue('asset.attach', { nodeId, fileId }, { label: '绑定上传图片' });
-      } catch {
-        return null;
-      }
-      return nodeId;
-    },
-    [uploadFile, store]
-  );
-
-  const onDrop = useCallback(
-    async (event: React.DragEvent) => {
-      event.preventDefault();
-      if (!canEdit) return;
-      const files = Array.from(event.dataTransfer.files ?? []).filter((f) => f.type.startsWith('image/'));
-      if (!files.length) return;
-      const position = screenToFlowPosition({ x: event.clientX, y: event.clientY });
-      const targetId = findNodeIdAt(event.clientX, event.clientY);
-      const target = targetId ? display.nodes.find((n) => n.id === targetId) : undefined;
-
-      if (target && target.type === 'asset' && files.length === 1) {
-        const ok = window.confirm(`用「${files[0]!.name}」替换该素材节点？原图片会保留在历史中。`);
-        if (!ok) return;
-        const uploaded = await uploadFile(files[0]!);
-        if (!uploaded) return;
+  const importImages = useCallback(async (files: File[], point?: Point, targetId?: string | null, pasted = false) => {
+    const initial = store.getState();
+    if (!canEdit || initial.projectId !== projectId) return;
+    const images = files.filter(isImageFile);
+    if (!images.length) {
+      if (files.length) toast.push('请选择 PNG、JPEG 或 WebP 图片', 'warn');
+      return;
+    }
+    const target = initial.nodes.find((node) => node.id === targetId && !node.deletedAt);
+    const attach = target?.type === 'asset' && images.length === 1;
+    const reference = target?.type === 'generate';
+    const origin = reference ? { x: target.x - IMAGE_GAP_X, y: target.y } : insertionPoint(point);
+    const created: string[] = [];
+    setImporting((count) => count + images.length);
+    try {
+      for (const [index, file] of images.entries()) {
+        if (store.getState().projectId !== projectId) return;
+        const name = pasted ? (images.length === 1 ? '粘贴图片' : `粘贴图片 ${index + 1}`) : file.name.replace(/\.[^.]+$/, '').trim().slice(0, 80) || '图片素材';
         try {
-          await store.getState().enqueue('asset.attach', { nodeId: target.id, fileId: uploaded.id }, { label: '替换素材图片' });
-        } catch {
-          /* 错误已在顶部提示 */
+          const form = new FormData();
+          form.append('file', file);
+          const uploaded = await api.upload<FileDTO>(`/projects/${projectId}/files`, form);
+          const current = store.getState();
+          if (current.projectId !== projectId) return;
+          if (attach) {
+            await current.enqueue('asset.attach', { nodeId: target.id, fileId: uploaded.id }, { label: '更新素材图片' });
+            created.push(target.id);
+            continue;
+          }
+
+          const id = uuid();
+          const x = Math.round(origin.x + (reference ? 0 : index % 3) * IMAGE_GAP_X);
+          let y = Math.round(origin.y + (reference ? index : Math.floor(index / 3)) * IMAGE_GAP_Y);
+          while (current.nodes.some((node) => !node.deletedAt && Math.abs(node.x - x) < 256 && Math.abs(node.y - y) < 220)) {
+            y += IMAGE_GAP_Y;
+          }
+          await current.enqueue('node.create', { id, type: 'asset', name, x, y, fileId: uploaded.id }, { label: '导入图片' });
+          created.push(id);
+          if (reference && store.getState().projectId === projectId) {
+            const message = await store.getState().connectNodes(id, target.id);
+            if (message) toast.push(`已导入「${name}」，连接失败：${message}`, 'warn');
+          }
+        } catch (error) {
+          if (store.getState().projectId !== projectId) return;
+          const message = error instanceof Error ? error.message : '请稍后重试';
+          toast.push(`「${name}」导入失败：${message}`, 'danger');
         }
-        return;
       }
-
-      if (target && target.type === 'generate') {
-        const created = await createAssetNode(files[0]!, position.x - 120, position.y - 160);
-        if (!created) return;
-        const used = display.edges.filter((e) => e.targetId === target.id && !e.deletedAt).map((e) => e.position);
-        const nextPosition = used.length ? Math.max(...used) + 1 : 0;
-        try {
-          await store.getState().enqueue(
-            'edge.connect',
-            { id: uuid(), sourceId: created, targetId: target.id, position: nextPosition, mode: 'follow' },
-            { label: '连接参考图' }
-          );
-        } catch {
-          /* 错误已在顶部提示 */
-        }
-        return;
+      if (created.length && store.getState().projectId === projectId) {
+        store.getState().setSelection(reference ? [target.id] : created);
       }
+    } finally {
+      setImporting((count) => count - images.length);
+    }
+  }, [canEdit, insertionPoint, projectId, store, toast]);
 
-      // 空白处：按网格逐个创建素材节点
-      const columns = 3;
-      const gapX = 260;
-      const gapY = 220;
-      for (let index = 0; index < files.length; index += 1) {
-        const col = index % columns;
-        const row = Math.floor(index / columns);
-        await createAssetNode(files[index]!, position.x + col * gapX - 200, position.y + row * gapY - 80);
-      }
-    },
-    [canEdit, screenToFlowPosition, display.nodes, display.edges, uploadFile, createAssetNode, store]
-  );
+  const onDrop = (event: React.DragEvent) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    dragDepth.current = 0;
+    setIsDraggingFiles(false);
+    const point = { x: event.clientX, y: event.clientY };
+    void importImages(Array.from(event.dataTransfer.files), point, findNodeIdAt(point.x, point.y));
+  };
 
-  /* ---------- 粘贴 ---------- */
+  const pasteImages = useCallback((files: File[], point?: Point) => {
+    const state = store.getState();
+    const selectedAsset = state.selection.length === 1 ? state.nodes.find((node) =>
+      node.id === state.selection[0] && node.type === 'asset' && !node.deletedAt && !node.currentVersionId
+    ) : undefined;
+    void importImages(files, point, selectedAsset?.id, true);
+  }, [importImages, store]);
+
   useEffect(() => {
-    const onPaste = async (event: ClipboardEvent) => {
-      if (!canEdit) return;
-      const items = event.clipboardData?.items;
-      if (!items) return;
-      for (const item of Array.from(items)) {
-        if (item.kind === 'file' && item.type.startsWith('image/')) {
-          const file = item.getAsFile();
-          if (!file) continue;
-          event.preventDefault();
-          const center = screenToFlowPosition({
-            x: (containerRef.current?.getBoundingClientRect().left ?? 0) + 400,
-            y: (containerRef.current?.getBoundingClientRect().top ?? 0) + 300
-          });
-          await createAssetNode(file, center.x, center.y);
-          return;
+    const onPaste = (event: ClipboardEvent) => {
+      if (!canEdit || event.defaultPrevented || !event.clipboardData) return;
+      const referenceId = event.target instanceof HTMLTextAreaElement ? event.target.dataset.referenceNode : undefined;
+      if (isEditingText(event.target) && (!referenceId || event.clipboardData.getData('text/plain'))) return;
+      const files = Array.from(event.clipboardData.files).filter(isImageFile);
+      if (!files.length) {
+        for (const item of Array.from(event.clipboardData.items)) {
+          const file = item.kind === 'file' ? item.getAsFile() : null;
+          if (file && isImageFile(file)) files.push(file);
         }
       }
+      if (!files.length) return;
+      event.preventDefault();
+      if (referenceId) void importImages(files, undefined, referenceId, true);
+      else pasteImages(files, pointerRef.current ?? undefined);
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [canEdit, screenToFlowPosition, createAssetNode]);
+  }, [canEdit, importImages, pasteImages]);
 
-  /* ---------- 上传入口 ---------- */
-  const openUpload = useCallback((nodeId: string | null) => {
-    uploadTargetRef.current = nodeId;
-    fileInputRef.current?.click();
-  }, []);
-
-  useEffect(() => onUploadRequest((nodeId) => openUpload(nodeId)), [openUpload]);
-
-  useEffect(() => {
-    const input = fileInputRef.current;
-    if (!input) return;
-    const onChange = async () => {
-      const file = input.files?.[0];
-      input.value = '';
-      if (!file) return;
-      const nodeId = uploadTargetRef.current;
-      if (nodeId) {
-        const uploaded = await uploadFile(file);
-        if (uploaded) {
-          try {
-            await store.getState().enqueue('asset.attach', { nodeId, fileId: uploaded.id }, { label: '替换素材图片' });
-          } catch {
-            /* 错误已在顶部提示 */
-          }
-        }
-        return;
+  const readClipboard = async (point?: Point) => {
+    try {
+      const items = await navigator.clipboard.read();
+      const files: File[] = [];
+      for (const item of items) {
+        const type = item.types.find((mime) => mime.startsWith('image/'));
+        if (type) files.push(new File([await item.getType(type)], 'clipboard-image', { type }));
       }
-      const center = screenToFlowPosition({
-        x: (containerRef.current?.getBoundingClientRect().left ?? 0) + 320,
-        y: (containerRef.current?.getBoundingClientRect().top ?? 0) + 220
-      });
-      await createAssetNode(file, center.x, center.y);
-    };
-    input.addEventListener('change', onChange);
-    return () => input.removeEventListener('change', onChange);
-  }, [uploadFile, createAssetNode, screenToFlowPosition, store]);
+      if (files.length) pasteImages(files, point);
+      else toast.push('剪贴板里没有图片', 'warn');
+    } catch {
+      toast.push('请在画布上按 Ctrl+V 或 ⌘V 粘贴图片', 'warn');
+    }
+  };
+
+  const openUpload = useCallback((nodeId: string | null, point?: Point) => {
+    if (!canEdit || !fileInputRef.current) return;
+    uploadTargetRef.current = { nodeId, point };
+    fileInputRef.current.multiple = !nodeId;
+    fileInputRef.current.click();
+  }, [canEdit]);
+  useEffect(() => onUploadRequest(openUpload), [openUpload]);
 
   /* ---------- 快捷键 ---------- */
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
       const composing = event.isComposing || event.keyCode === 229;
       if (composing) return;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (event.defaultPrevented || isEditingText(event.target)) return;
 
       const state = store.getState();
       if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -469,7 +510,7 @@ export function CanvasView({ projectId, canEdit, onSelectionChange }: CanvasView
         return;
       }
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-        const id = state.selection[0];
+        const id = state.selection.length === 1 ? state.selection[0] : undefined;
         if (!id || !canEdit) return;
         event.preventDefault();
         void workbench.runNode(id);
@@ -487,13 +528,27 @@ export function CanvasView({ projectId, canEdit, onSelectionChange }: CanvasView
   const empty = flowNodes.length === 0;
 
   return (
+    <div className="flex h-full w-full flex-col">
     <div
       ref={containerRef}
-      className="canvas-dots relative h-full w-full overflow-hidden"
+      className="canvas-dots relative min-h-0 w-full flex-1 overflow-hidden"
+      data-canvas-viewport
+      onPointerMove={(event) => { pointerRef.current = { x: event.clientX, y: event.clientY }; }}
+      onPointerLeave={() => { pointerRef.current = null; }}
       onDrop={onDrop}
-      onDragOver={(e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'copy';
+      onDragEnter={(event) => {
+        if (!canEdit || !event.dataTransfer.types.includes('Files')) return;
+        dragDepth.current += 1;
+        setIsDraggingFiles(true);
+      }}
+      onDragLeave={() => {
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (!dragDepth.current) setIsDraggingFiles(false);
+      }}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = canEdit ? 'copy' : 'none';
       }}
     >
       <ReactFlow
@@ -505,6 +560,11 @@ export function CanvasView({ projectId, canEdit, onSelectionChange }: CanvasView
         onSelectionChange={handleSelectionChange}
         onConnect={onConnect}
         onConnectEnd={onConnectEnd}
+        onPaneContextMenu={(event) => {
+          if (!canEdit) return;
+          event.preventDefault();
+          onNodePickerChange({ point: { x: event.clientX, y: event.clientY } });
+        }}
         onNodeDragStart={onNodeDragStart}
         onNodeDrag={onNodeDrag}
         onNodeDragStop={onNodeDragStop}
@@ -512,21 +572,22 @@ export function CanvasView({ projectId, canEdit, onSelectionChange }: CanvasView
         nodesConnectable={canEdit}
         elementsSelectable
         selectionOnDrag
-        panOnDrag={[1, 2]}
+        panOnDrag={[1]}
         panActivationKeyCode="Space"
         multiSelectionKeyCode="Shift"
         selectionMode={SelectionMode.Partial}
-        zoomOnScroll={false}
+        zoomOnScroll
         zoomOnDoubleClick={false}
         minZoom={0.15}
         maxZoom={3}
         connectionMode={ConnectionMode.Strict}
+        connectionLineType={edgeStyle === 'curve' ? ConnectionLineType.Bezier : ConnectionLineType.SmoothStep}
         connectionRadius={18}
         defaultEdgeOptions={{ type: 'workbench' }}
-        fitView
-        fitViewOptions={{ padding: 0.25 }}
+        fitView={fitInitially.current}
+        fitViewOptions={{ padding: 0.25, maxZoom: 1.15 }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#262b33" />
+        <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="var(--color-line-2)" />
         <ViewportPortal>
           {presence
             .filter((p) => p.userId !== myId && p.dragging)
@@ -557,42 +618,67 @@ export function CanvasView({ projectId, canEdit, onSelectionChange }: CanvasView
       </ReactFlow>
 
       {empty ? (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="pointer-events-auto rounded-lg border border-line bg-panel/90 px-6 py-5 text-center shadow-xl">
-            <p className="mb-1 text-[13px] text-ink">画布还是空的</p>
-            <p className="mb-3 text-[12px] text-muted">拖入图片、粘贴图片，或直接新建生图节点</p>
-            <div className="flex items-center justify-center gap-2">
-              <button
-                type="button"
-                className="rounded-md border border-line bg-panel-2 px-3 py-1.5 text-[12px] text-ink hover:bg-panel-3"
-                onClick={() => openUpload(null)}
-              >
-                上传图片
-              </button>
-              <button
-                type="button"
-                className="rounded-md border border-line bg-panel-2 px-3 py-1.5 text-[12px] text-ink hover:bg-panel-3"
-                onClick={() => {
-                  const center = screenToFlowPosition({
-                    x: (containerRef.current?.getBoundingClientRect().left ?? 0) + 320,
-                    y: (containerRef.current?.getBoundingClientRect().top ?? 0) + 220
-                  });
-                  void store.getState().enqueue(
-                    'node.create',
-                    { id: uuid(), type: 'generate', name: '生图', x: Math.round(center.x), y: Math.round(center.y), params: { prompt: '', count: 1 } },
-                    { label: '新建生图节点' }
-                  );
-                }}
-              >
-                新建生图节点
-              </button>
+        <div className="pointer-events-none absolute inset-0 grid place-items-center p-4">
+          <div className="pointer-events-auto w-full max-w-sm rounded-2xl border border-line-2 bg-panel/95 px-5 py-6 text-center shadow-2xl">
+            <div className="mx-auto mb-3 grid size-12 place-items-center rounded-xl border border-accent/25 bg-accent/10 text-accent">
+              <ImagePlus size={22} strokeWidth={1.6} />
             </div>
+            <h2 className="text-lg font-semibold text-ink">{canEdit ? '从一张图开始' : '画布还没有节点'}</h2>
+            {canEdit ? (
+              <>
+                <p className="mt-1.5 text-[12px] leading-6 text-muted">粘贴或拖入图片作为素材，也可以直接新建生图节点。</p>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <Button variant="primary" onClick={() => void createNode('generate')}><Sparkles size={14} /> 新建生图节点</Button>
+                  <Button onClick={() => openUpload(null)}><ImagePlus size={14} /> 上传图片</Button>
+                </div>
+              </>
+            ) : null}
           </div>
         </div>
       ) : null}
 
-      <input ref={fileInputRef} type="file" accept="image/*" className="hidden" />
-      {emptyHint ? null : null}
+      {canEdit && isDraggingFiles ? (
+        <div className="pointer-events-none absolute inset-3 z-20 rounded-xl border-2 border-dashed border-accent/65 bg-accent/5" />
+      ) : null}
+      {importing > 0 ? (
+        <p role="status" className="absolute left-4 top-4 z-20 rounded-lg border border-accent-dim bg-panel px-3 py-2 text-[12px] text-accent">正在导入 {importing} 张图片…</p>
+      ) : null}
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept={IMAGE_ACCEPT}
+        aria-label="选择图片文件"
+        className="hidden"
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = '';
+          const { nodeId, point } = uploadTargetRef.current;
+          void importImages(files, point, nodeId);
+        }}
+      />
+      {canEdit && nodePicker ? (
+        <NodePicker
+          onClose={() => onNodePickerChange(null)}
+          onCreate={(type) => {
+            onNodePickerChange(null);
+            void createNode(type, nodePicker.point);
+          }}
+          onUpload={() => {
+            onNodePickerChange(null);
+            openUpload(null, nodePicker.point);
+          }}
+          onPaste={() => {
+            onNodePickerChange(null);
+            void readClipboard(nodePicker.point);
+          }}
+        />
+      ) : null}
+    </div>
+    <div className="flex h-9 shrink-0 items-center gap-2 border-t border-line bg-canvas px-3">
+      {canEdit ? <span className="truncate text-[11px] text-muted">拖入图片 · Ctrl+V / ⌘V 粘贴</span> : null}
+      <ZoomControls />
+    </div>
     </div>
   );
 }

@@ -113,7 +113,7 @@ export function TextArea({ className = '', ...rest }: TextareaHTMLAttributes<HTM
 
 export function Select({ className = '', children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select {...rest} className={`${CONTROL_CLASS} appearance-none pr-6 ${className}`}>
+    <select {...rest} className={`${CONTROL_CLASS} [color-scheme:dark] ${className}`}>
       {children}
     </select>
   );
@@ -226,11 +226,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-2">
+      <div aria-live="polite" className="pointer-events-none fixed right-4 top-15 z-50 flex max-w-[calc(100vw_-_2rem)] flex-col items-end gap-2">
         {items.map((item) => (
           <div
             key={item.id}
-            className={`pointer-events-auto max-w-lg rounded-md border px-3 py-2 text-[12px] shadow-xl backdrop-blur ${TONE_CLASS[item.tone]}`}
+            className={`max-w-sm rounded-md border px-3 py-2 text-[12px] shadow-xl backdrop-blur ${TONE_CLASS[item.tone]}`}
           >
             {item.message}
           </div>

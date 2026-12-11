@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import type { CommandEnvelope, CommandResult, CommandType, GenerateParams, NodeDTO } from '@aiw/contracts';
+import type { CommandEnvelope, CommandResult, CommandType, GenerateParams, ModelCapabilities, NodeDTO } from '@aiw/contracts';
 import { CommandEnvelopeSchema, CommandPayloadSchemas, GenerateParamsSchema, NoteParamsSchema } from '@aiw/contracts';
-import { err, incompatibleFields, downstreamNodes, validateConnect, validateReorder, type GraphEdge, type GraphNode } from '@aiw/domain';
+import { err, getReferenceImageLimit, incompatibleFields, downstreamNodes, validateConnect, validateReorder, type GraphEdge, type GraphNode } from '@aiw/domain';
 import type { AppContext } from '../context.js';
 import { digest } from '../crypto.js';
 import { parse, type AuthContext } from '../http.js';
@@ -103,20 +103,51 @@ function normalizeNodeParams(type: string, params: Record<string, unknown> | und
   return {};
 }
 
-async function assertModelCompatible(q: Queryable, modelId: string | null | undefined, params: GenerateParams, inputCount: number): Promise<void> {
-  if (!modelId) return;
+async function modelCapabilities(q: Queryable, modelId: string | null | undefined): Promise<ModelCapabilities | undefined> {
+  if (!modelId) return undefined;
   const res = await q.query<ModelRow>(`${MODEL_SELECT} where m.id = $1`, [modelId]);
   const model = res.rows[0];
   if (!model) throw err.unprocessable('所选模型不存在');
-  const issues = incompatibleFields(params, model.capabilities, inputCount);
+  return model.capabilities;
+}
+
+function assertModelCompatible(caps: ModelCapabilities | undefined, params: GenerateParams, inputCount: number): void {
+  if (!caps) return;
+  const issues = incompatibleFields(params, caps, inputCount);
   if (issues.length) {
     throw err.unprocessable('当前参数与所选模型不兼容，请先修正', { fieldErrors: issues });
   }
 }
 
+function assertReferenceCount(limit: number, count: number): void {
+  if (count <= limit) return;
+  throw err.unprocessable(limit ? `该生图节点最多可连接 ${limit} 张参考图` : '所选模型不支持参考图');
+}
+
 async function inputCountOf(q: Queryable, nodeId: string): Promise<number> {
   const res = await q.query<{ c: string }>('select count(*)::text as c from edges where target_id = $1 and deleted_at is null', [nodeId]);
   return Number(res.rows[0]?.c ?? 0);
+}
+
+async function attachAssetFile(q: Queryable, projectId: string, auth: AuthContext, nodeId: string, fileId: string) {
+  const file = await q.query('select state from files where id = $1 and project_id = $2', [fileId, projectId]);
+  if (!file.rows[0]) throw err.notFound('文件不存在或不属于该项目');
+  if (file.rows[0].state === 'orphaned') throw err.unprocessable('该文件已失效，请重新上传');
+
+  const versionId = randomUUID();
+  await q.query("update files set state = 'ready' where id = $1", [fileId]);
+  await q.query(
+    `insert into versions (id, node_id, project_id, number, file_id, creator_id)
+     select $1, id, project_id, next_version, $3, $4 from nodes where id = $2`,
+    [versionId, nodeId, fileId, auth.userId]
+  );
+  await q.query(
+    `update nodes set current_version_id = $2, next_version = next_version + 1,
+                      output_rev = output_rev + 1, updated_at = now()
+      where id = $1`,
+    [nodeId, versionId]
+  );
+  return { op: 'version.created', version: await loadVersion(q, versionId) };
 }
 
 async function applyCommand(
@@ -136,13 +167,14 @@ async function applyCommand(
       const id = payload.id ?? randomUUID();
       const params = normalizeNodeParams(payload.type, payload.params);
       if (payload.type === 'generate') {
-        await assertModelCompatible(q, payload.modelId ?? null, params as GenerateParams, 0);
+        assertModelCompatible(await modelCapabilities(q, payload.modelId), params as GenerateParams, 0);
       }
       await q.query(
         `insert into nodes (id, project_id, type, name, x, y, params, model_id)
          values ($1,$2,$3,$4,$5,$6,$7,$8)`,
         [id, projectId, payload.type, payload.name ?? DEFAULT_NAME[payload.type], payload.x, payload.y, JSON.stringify(params), payload.modelId ?? null]
       );
+      if (payload.fileId) changes.push(await attachAssetFile(q, projectId, auth, id, payload.fileId));
       changes.push({ op: 'node.upsert', node: await nodeDTO(q, id) });
       break;
     }
@@ -154,7 +186,9 @@ async function applyCommand(
       if (node.type !== 'generate') throw err.unprocessable('只有生图节点可以带参考输入创建');
       const graph = await loadGraph(q, projectId);
       const inputs = payload.inputs as Array<{ sourceId: string; position?: number; mode?: 'follow' | 'pinned'; pinnedVersionId?: string | null }>;
-      await assertModelCompatible(q, node.modelId ?? null, params as GenerateParams, inputs.length);
+      const caps = await modelCapabilities(q, node.modelId);
+      assertReferenceCount(getReferenceImageLimit(params as GenerateParams, caps), inputs.length);
+      assertModelCompatible(caps, params as GenerateParams, inputs.length);
 
       await q.query(
         `insert into nodes (id, project_id, type, name, x, y, params, model_id)
@@ -170,7 +204,9 @@ async function applyCommand(
           edges: graph.edges,
           sourceId: input.sourceId,
           targetId: id,
-          position: input.position
+          position: input.position,
+          mode: input.mode,
+          pinnedVersionId: input.pinnedVersionId
         });
         if (used.has(position)) throw err.unprocessable('输入位置冲突');
         used.add(position);
@@ -204,7 +240,11 @@ async function applyCommand(
       const nextParams = payload.params !== undefined ? normalizeNodeParams(row.type, payload.params) : (row.params ?? {});
       const nextModelId = payload.modelId !== undefined ? payload.modelId : row.model_id;
       if (row.type === 'generate') {
-        await assertModelCompatible(q, nextModelId, nextParams as GenerateParams, await inputCountOf(q, payload.nodeId));
+        const count = await inputCountOf(q, payload.nodeId);
+        const previousLimit = getReferenceImageLimit(row.params ?? {});
+        const nextLimit = getReferenceImageLimit(nextParams as GenerateParams);
+        if (nextLimit < previousLimit) assertReferenceCount(nextLimit, count);
+        assertModelCompatible(await modelCapabilities(q, nextModelId), nextParams as GenerateParams, count);
       }
       await q.query(
         `update nodes set name = coalesce($2, name), params = $3, model_id = $4,
@@ -308,6 +348,7 @@ async function applyCommand(
       if (cfg.quality !== undefined) params.quality = cfg.quality;
       if (cfg.seed !== undefined) params.seed = cfg.seed;
       if (cfg.transparent !== undefined) params.transparent = cfg.transparent;
+      if (row.params?.referenceLimit !== undefined) params.referenceLimit = row.params.referenceLimit;
 
       let modelId: string | null = row.model_id;
       const modelRes = await q.query<{ id: string }>('select id from models where current_revision = $1', [cfg.modelRevisionId]);
@@ -317,6 +358,11 @@ async function applyCommand(
       if (payload.withInputs) {
         const graph = await loadGraph(q, projectId);
         const edges = graph.edges.filter((e) => e.targetId === payload.nodeId && e.deletedAt === null);
+        const positions = new Set([...edges.map((edge) => edge.position), ...version.inputs.map((input) => input.position)]);
+        if (positions.size > edges.length) {
+          const caps = await modelCapabilities(q, modelId);
+          assertReferenceCount(getReferenceImageLimit(params as GenerateParams, caps), positions.size);
+        }
         for (const input of version.inputs) {
           const existing = edges.find((e) => e.position === input.position);
           const srcNode = graph.nodeRows.get(input.sourceNodeId);
@@ -358,27 +404,7 @@ async function applyCommand(
       if (row.type !== 'asset') throw err.unprocessable('只有素材节点可以绑定上传文件');
       await assertLeaseFree(q, payload.nodeId, auth, leaseId);
 
-      const file = await q.query('select * from files where id = $1 and project_id = $2', [payload.fileId, projectId]);
-      const f = file.rows[0];
-      if (!f) throw err.notFound('文件不存在或不属于该项目');
-      if (f.state === 'orphaned') throw err.unprocessable('该文件已失效，请重新上传');
-
-      const versionId = randomUUID();
-      const number = Number(row.next_version);
-      await q.query("update files set state = 'ready' where id = $1", [payload.fileId]);
-      await q.query(
-        `insert into versions (id, node_id, project_id, number, file_id, creator_id)
-         values ($1,$2,$3,$4,$5,$6)`,
-        [versionId, payload.nodeId, projectId, number, payload.fileId, auth.userId]
-      );
-      await q.query(
-        `update nodes set current_version_id = $2, next_version = next_version + 1,
-                          output_rev = output_rev + 1, updated_at = now()
-          where id = $1`,
-        [payload.nodeId, versionId]
-      );
-      const version = await loadVersion(q, versionId);
-      changes.push({ op: 'version.created', version });
+      changes.push(await attachAssetFile(q, projectId, auth, payload.nodeId, payload.fileId));
       changes.push({ op: 'node.upsert', node: await nodeDTO(q, payload.nodeId) });
       break;
     }
@@ -390,11 +416,16 @@ async function applyCommand(
         edges: graph.edges,
         sourceId: payload.sourceId,
         targetId: payload.targetId,
-        position: payload.position
+        position: payload.position,
+        mode: payload.mode,
+        pinnedVersionId: payload.pinnedVersionId
       });
       const target = await getNodeRow(q, projectId, payload.targetId);
       await assertLeaseFree(q, payload.targetId, auth, leaseId);
       assertExpectedRev(expectedRevs, payload.targetId, Number(target.content_rev), 'contentRev');
+      const count = graph.edges.filter((edge) => edge.targetId === payload.targetId && edge.deletedAt === null).length;
+      const caps = await modelCapabilities(q, target.model_id);
+      assertReferenceCount(getReferenceImageLimit(target.params ?? {}, caps), count + 1);
 
       if (payload.mode === 'pinned' && payload.pinnedVersionId) {
         const v = await q.query('select id from versions where id = $1 and node_id = $2', [payload.pinnedVersionId, payload.sourceId]);

@@ -314,7 +314,6 @@ function JobsTab({ projectId, nodeId }: { projectId: string; nodeId: string | nu
   const jobsQuery = useQuery<JobDTO[]>({
     queryKey: ['jobs', projectId],
     queryFn: () => api.get<JobDTO[]>(`/projects/${projectId}/jobs`),
-    refetchInterval: 5000,
     retry: false
   });
 
@@ -336,7 +335,8 @@ function JobsTab({ projectId, nodeId }: { projectId: string; nodeId: string | nu
     return (
       <EmptyState
         title="任务列表暂不可用"
-        hint="服务端任务查询接口尚未就绪（返回 404）。任务状态会随项目事件更新，恢复接口后此处显示完整列表。"
+        hint={jobsQuery.error instanceof Error ? jobsQuery.error.message : '读取任务列表失败'}
+        action={<Button size="sm" onClick={() => void jobsQuery.refetch()}>重试</Button>}
       />
     );
   }
@@ -524,6 +524,8 @@ function MembersTab({ projectId }: { projectId: string }) {
 }
 
 export function RightDrawer({ projectId, tab, nodeId, onTabChange, onClose }: RightDrawerProps) {
+  if (!tab) return null;
+
   const tabs: Array<{ key: DrawerTab; label: string; icon: typeof History }> = [
     { key: 'history', label: '历史', icon: History },
     { key: 'jobs', label: '任务', icon: Clock },
@@ -555,12 +557,6 @@ export function RightDrawer({ projectId, tab, nodeId, onTabChange, onClose }: Ri
         {tab === 'history' ? <HistoryTab projectId={projectId} nodeId={nodeId} /> : null}
         {tab === 'jobs' ? <JobsTab projectId={projectId} nodeId={nodeId} /> : null}
         {tab === 'members' ? <MembersTab projectId={projectId} /> : null}
-        {!tab ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
-            <History size={18} className="text-faint" />
-            <p className="text-[12px] text-muted">右侧抽屉互斥显示历史、任务或成员</p>
-          </div>
-        ) : null}
       </div>
     </aside>
   );
