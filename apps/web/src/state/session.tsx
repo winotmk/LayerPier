@@ -44,6 +44,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const onUnauthorized = () => {
+      queryClient.removeQueries({ predicate: q => q.queryKey[0] !== 'me' && q.queryKey[0] !== 'auth-status' });
       queryClient.setQueryData(['me'], null);
       setCsrfToken(null);
     };
@@ -61,7 +62,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     },
     signOut: async () => {
       await api.post('/auth/logout');
-      await queryClient.cancelQueries({ queryKey: ['me'] });
+      await queryClient.cancelQueries();
+      queryClient.removeQueries({ predicate: q => q.queryKey[0] !== 'me' });
       queryClient.setQueryData(['me'], null);
       setCsrfToken(null);
     }

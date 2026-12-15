@@ -8,6 +8,8 @@
 
 ## 文档索引
 
+本机 Docker 部署请参阅[局域网与飞书登录简明配置](docs/feishu-local.md)。已有管理员可以通过「管理后台 → 飞书登录」配置自建应用，保存后立即生效。
+
 | 文档 | 内容 |
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | 架构决策记录：分层、为什么用 PostgreSQL 做队列与事件日志、为什么不做 CRDT、单实例限制、事件保留期、锁与租约 |
@@ -106,7 +108,7 @@ Windows PowerShell 下用 `pnpm.cmd`，其他平台用 `pnpm`。下文统一写�
 
 6. 打开 [本地工作台](http://localhost:5173)，选择「模拟登录」，新建项目后可粘贴图片或创建生图节点。点「模型与 API」可直接添加并启用真实模型，也可在管理后台配置更细的能力和限额，见 [管理员手册](docs/admin-manual.md)。
 
-   使用 AiHubMix 时，选择「AiHubMix · Nano Banana 3」，粘贴密钥后点「添加并启用」。新建生图节点优先使用这个模型，手动指定的浏览器默认值优先级更高。已有节点保持原来的模型。升级旧安装时需执行 `pnpm migrate`，并将 `aihubmix.com` 加入 API 与 Worker 的 `PROVIDER_ALLOWED_HOSTS` 后重启。
+   使用 AiHubMix 时，选择「AiHubMix · Nano Banana 3」，粘贴密钥后点「添加并启用」。新建生图节点优先使用这个模型，手动指定的账号默认值优先级更高。已有节点保持原来的模型。升级旧安装时需执行 `pnpm migrate`，并将 `aihubmix.com` 加入 API 与 Worker 的 `PROVIDER_ALLOWED_HOSTS` 后重启。
 
 接入 MiniMax 时，渠道协议选「MiniMax H3 图像」，地址填 `https://api.minimax.cn/v1`，通过渠道的密钥表单保存 API Key。以 `MiniMax-H3-Image` 为模型 ID 发布后，就能在生图节点选择它。文生图和参考图编辑分别使用 MiniMax 的对应接口。[MiniMax 文生图](https://platform.minimax.cn/docs/api-reference/image-generation-h3-generations) · [MiniMax 图片编辑](https://platform.minimax.cn/docs/api-reference/image-generation-h3-edits)
 

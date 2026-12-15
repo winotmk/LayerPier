@@ -13,7 +13,7 @@ export interface TestDatabase {
 
 function exec(cmd: string, args: string[]): Promise<{ code: number; out: string }> {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { shell: process.platform === 'win32' });
+    const child = spawn(cmd, args, { windowsHide: true });
     let out = '';
     child.stdout.on('data', (d) => (out += String(d)));
     child.stderr.on('data', (d) => (out += String(d)));
@@ -90,6 +90,8 @@ export async function startTestDatabase(): Promise<TestDatabase | null> {
     'POSTGRES_PASSWORD=aiw',
     '-e',
     'POSTGRES_DB=aiw_test',
+    '--tmpfs',
+    '/var/lib/postgresql/data',
     '-p',
     `127.0.0.1:${port}:5432`,
     'postgres:17-alpine'

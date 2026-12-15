@@ -94,25 +94,25 @@ export function ProjectsPage() {
 
   return (
     <div className="flex h-full flex-col bg-canvas">
-      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-panel px-4">
-        <span className="text-[14px] font-semibold text-ink">AI 图像工作台</span>
-        <span className="text-[12px] text-muted">工作台</span>
-        <div className="ml-auto flex items-center gap-2">
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-1.5">
+        <span className="text-[14px] font-semibold text-ink">LayerPier</span>
+        <span className="hidden text-[12px] text-muted sm:inline">工作台</span>
+        <div className="ml-auto flex flex-wrap items-center gap-1 sm:gap-2">
           <ModelSettings />
           {session.user?.platformRole === 'admin' ? (
             <Button size="sm" variant="ghost" onClick={() => navigate('/admin')}>
               管理后台
             </Button>
           ) : null}
-          <span className="text-[12px] text-muted">{session.user?.displayName}</span>
+          <span className="hidden text-[12px] text-muted sm:inline">{session.user?.displayName}</span>
           <Button size="sm" variant="ghost" onClick={() => void logout()}>
             <LogOut size={13} /> 退出登录
           </Button>
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1">
-        <nav className="flex w-40 shrink-0 flex-col gap-1 border-r border-line bg-panel p-2">
+      <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+        <nav className="flex shrink-0 gap-1 overflow-x-auto whitespace-nowrap border-r border-line bg-panel p-2 sm:w-40 sm:flex-col">
           {SCOPES.map((item) => (
             <button
               key={item.key}
@@ -125,9 +125,9 @@ export function ProjectsPage() {
           ))}
         </nav>
 
-        <main className="scroll-thin min-w-0 flex-1 overflow-y-auto p-5">
+        <main className="scroll-thin min-w-0 flex-1 overflow-y-auto p-3 sm:p-5">
           <div className="mb-4 flex items-center gap-3">
-            <div className="relative w-64">
+            <div className="relative min-w-0 flex-1 sm:max-w-64">
               <Search size={13} className="absolute left-2 top-1/2 -translate-y-1/2 text-faint" />
               <TextInput
                 value={search}

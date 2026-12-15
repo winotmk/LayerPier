@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { ConflictState } from '../state/types';
 import { useCanvasStore } from '../state/canvas';
 import { Button, Modal } from './ui';
+import { uuid } from '../lib/ids';
 
 /**
  * 冲突处理：保留远端 / 复制我的草稿 / 另建节点。
@@ -41,7 +42,7 @@ export function ConflictDialog({ conflict }: { conflict: ConflictState | null })
     await store.getState().enqueue(
       'node.create',
       {
-        id: crypto.randomUUID(),
+        id: uuid(),
         type: node?.type ?? 'generate',
         name: `${node?.name ?? '节点'}（冲突副本）`,
         x: (node?.x ?? 0) + 60,

@@ -1,0 +1,63 @@
+name: layerpier-local
+x-runtime: &runtime
+  image: layerpier-local:lan-feishu
+  pull_policy: never
+  env_file: .env
+  volumes:
+    - ../images:/data
+    - credentials:/run/layerpier:ro
+x-deps: &deps
+  db:
+    condition: service_healthy
+  migrate:
+    condition: service_completed_successfully
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aiw
+      POSTGRES_DB: aiw
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Missing local database password}
+      TZ: Asia/Hong_Kong
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aiw -d aiw"]
+      interval: 4s
+      timeout: 4s
+      retries: 20
+  migrate:
+    <<: *runtime
+    build:
+      context: ../..
+      dockerfile: data/local/Dockerfile
+    command: ["node", "apps/server/dist/server.js", "migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+  app:
+    <<: *runtime
+    command: ["node", "apps/server/dist/server.js"]
+    depends_on: *deps
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5173:8080"
+      - "${LAN_ADDRESS:?Missing LAN address}:5173:8080"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  worker:
+    <<: *runtime
+    command: ["node", "apps/worker/dist/worker.js"]
+    depends_on: *deps
+    restart: unless-stopped
+volumes:
+  postgres:
+    external: true
+    name: layerpier-local_postgres
+  credentials:
+    external: true
+    name: layerpier-local_credentials

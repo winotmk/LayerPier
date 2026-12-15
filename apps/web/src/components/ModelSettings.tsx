@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { AIHUBMIX_GEMINI_BASE_URL, NANO_BANANA_3, type Protocol, type SaveStudioModel, type StudioModel, type StudioSettings } from '@aiw/contracts';
 import { api } from '../lib/api';
 import { uuid } from '../lib/ids';
-import { defaultModelId, preferredModel } from '../lib/model';
+import { preferredModel } from '../lib/model';
 import { Badge, Button, Field, Modal, Select, Spinner, TextInput, useToast } from './ui';
 
 type Preset = Protocol | 'aihubmix';
@@ -147,7 +147,7 @@ function SettingsForm({ settings, model, onSaved }: {
 export function ModelSettings({ compact = false }: { compact?: boolean }) {
   const [open, setOpen] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [preferred, setPreferred] = useState(defaultModelId);
+  const [savingDefault, setSavingDefault] = useState(false);
   const toast = useToast();
   const queryClient = useQueryClient();
   const query = useQuery({
@@ -158,15 +158,18 @@ export function ModelSettings({ compact = false }: { compact?: boolean }) {
   });
   const settings = query.data;
   const models = settings?.models ?? [];
-  const defaultId = preferredModel(models, preferred)?.id;
+  const defaultId = preferredModel(models, settings?.defaultModelId)?.id;
   const active = activeId === 'new' ? undefined : models.find((model) => model.id === (activeId ?? defaultId)) ?? models[0];
-  const makeDefault = (id: string) => {
+  const makeDefault = async (id: string) => {
+    setSavingDefault(true);
     try {
-      localStorage.setItem('layerpier.defaultModel', id);
-      setPreferred(id);
-      toast.push('新建生图节点将优先使用这个模型', 'ok');
+      await api.put('/settings/models/default', { id });
+      await Promise.all([queryClient.invalidateQueries({ queryKey: ['studio-models'] }), queryClient.invalidateQueries({ queryKey: ['catalog'] })]);
+      toast.push('已保存到当前账号，其他设备重新打开画布后生效', 'ok');
     } catch {
-      toast.push('浏览器无法保存默认模型', 'warn');
+      toast.push('未能保存默认模型，请重试', 'warn');
+    } finally {
+      setSavingDefault(false);
     }
   };
   const onSaved = async (id: string) => {
@@ -182,12 +185,11 @@ export function ModelSettings({ compact = false }: { compact?: boolean }) {
     <>
       <Button size="sm" variant="ghost" aria-label="模型与 API" title="模型与 API" onClick={() => {
         setActiveId(null);
-        setPreferred(defaultModelId());
         setOpen(true);
       }}>
         <Settings2 size={15} /> <span className={compact ? 'hidden md:inline' : ''}>模型与 API</span>
       </Button>
-      <Modal open={open} onOpenChange={setOpen} title="模型与 API" description="工作室共享接口配置。新节点优先使用 Nano Banana 3，手动选择的默认模型保存在当前浏览器。" wide>
+      <Modal open={open} onOpenChange={setOpen} title="模型与 API" description="工作室共享接口配置。默认模型跟随你的账号，现有节点保持原来的模型。" wide>
         {query.isPending ? <Spinner /> : !settings ? <Button onClick={() => void query.refetch()}>重试加载</Button> : (
           <div className="flex flex-col gap-4 sm:flex-row">
             <div className="flex shrink-0 flex-col gap-1 border-line sm:w-52 sm:border-r sm:pr-3">
@@ -205,7 +207,7 @@ export function ModelSettings({ compact = false }: { compact?: boolean }) {
                 ))}
               </div>
               {settings.canConfigure && <Button size="sm" onClick={() => setActiveId('new')}><Plus size={13} /> 添加模型</Button>}
-              {active && <Button size="sm" variant="ghost" disabled={active.id === defaultId} onClick={() => makeDefault(active.id)}>
+              {active && <Button size="sm" variant="ghost" disabled={savingDefault || active.id === defaultId} onClick={() => void makeDefault(active.id)}>
                 <Star size={13} /> {active.id === defaultId ? '已设为默认模型' : '设为默认模型'}
               </Button>}
             </div>

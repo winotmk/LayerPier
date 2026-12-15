@@ -105,7 +105,7 @@ async function main(): Promise<void> {
          values ($1,$2,$3,$4,$5,$6)
          on conflict (tenant_key, app_id, open_id) do update set display_name = excluded.display_name
          returning id`,
-        [cfg.feishu.tenantKey || 'dev-tenant', cfg.feishu.appId || 'dev-app', openId, name, openId.slice(-6), admin ? 'admin' : 'member']
+        ['dev-tenant', 'app', openId, name, openId.slice(-6), admin ? 'admin' : 'member']
       );
       console.log(JSON.stringify({ userId: res.rows[0]!.id, openId }));
       return;

@@ -53,6 +53,13 @@ export function toCatalogModel(row: ModelRow): CatalogModel {
   };
 }
 
+export async function getDefaultModelId(ctx: AppContext, userId: string): Promise<string | null> {
+  const result = await ctx.pool.query<{ default_model_id: string | null }>(
+    'select default_model_id from users where id = $1', [userId]
+  );
+  return result.rows[0]?.default_model_id ?? null;
+}
+
 /** 用户可见的模型目录：仅已发布、启用且渠道启用的模型。 */
 export async function getCatalog(ctx: AppContext): Promise<CatalogResponse> {
   const res = await ctx.pool.query<ModelRow>(

@@ -17,7 +17,11 @@ import { runRetention } from './services/retention.js';
 export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   const webDist = process.env.AIW_WEB_DIST ?? join(process.cwd(), 'apps', 'web', 'dist');
   const app = Fastify({
-    logger: ctx.cfg.nodeEnv === 'test' ? false : { level: ctx.cfg.logLevel },
+    logger: ctx.cfg.nodeEnv === 'test' ? false : {
+      level: ctx.cfg.logLevel,
+      // OAuth 回调的查询字符串包含一次性授权码。
+      serializers: { req: req => ({ method: req.method, url: req.url?.split('?')[0] }) }
+    },
     bodyLimit: ctx.cfg.maxUploadMib * 1024 * 1024 + 1024 * 1024,
     trustProxy: true
   });
@@ -67,7 +71,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   const io = new SocketServer(app.server, {
     path: '/socket.io',
     serveClient: false,
-    cors: { origin: ctx.cfg.publicOrigin, credentials: true },
+    cors: { origin: ctx.cfg.allowedOrigins, credentials: true },
     pingInterval: 20_000,
     pingTimeout: 20_000
   });

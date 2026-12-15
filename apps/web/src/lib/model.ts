@@ -12,16 +12,8 @@ export function modelEdit(params: GenerateParams, model: CatalogModel, inputCoun
   return { issues, changes };
 }
 
-export function preferredModel<T extends CatalogModel>(models: T[], preferred = defaultModelId()) {
+export function preferredModel<T extends CatalogModel>(models: T[], preferred?: string | null) {
   return models.find((model) => model.id === preferred)
     ?? models.find((model) => model.protocol === 'gemini' && model.externalId === NANO_BANANA_3)
     ?? models[0];
-}
-
-export function defaultModelId() {
-  try {
-    return localStorage.getItem('layerpier.defaultModel');
-  } catch {
-    return null;
-  }
 }

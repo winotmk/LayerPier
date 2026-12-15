@@ -3,12 +3,13 @@ import type { AppContext } from '../context.js';
 import { ok } from '../http.js';
 import { assertCsrf, requireAuth } from '../auth/session.js';
 import { cancelJob, createJob, getJob, listProjectJobs } from '../services/jobs.js';
-import { getCatalog } from '../services/catalog.js';
+import { getCatalog, getDefaultModelId } from '../services/catalog.js';
 
 export function registerJobRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/api/v1/catalog', async (req, reply) => {
-    requireAuth(req);
-    return ok(req, reply, await getCatalog(ctx));
+    const auth = requireAuth(req);
+    const [catalog, defaultModelId] = await Promise.all([getCatalog(ctx), getDefaultModelId(ctx, auth.userId)]);
+    return ok(req, reply, { ...catalog, defaultModelId });
   });
 
   app.post('/api/v1/nodes/:id/jobs', async (req, reply) => {

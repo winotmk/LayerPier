@@ -59,6 +59,7 @@ export interface CanvasViewProps {
   projectId: string;
   canEdit: boolean;
   models: CatalogModel[];
+  defaultModelId?: string | null;
   edgeStyle: EdgeStyle;
   nodePicker: NodePickerPosition | null;
   onNodePickerChange: (position: NodePickerPosition | null) => void;
@@ -103,7 +104,7 @@ function ZoomControls() {
   );
 }
 
-export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, onNodePickerChange, onSelectionChange }: CanvasViewProps) {
+export function CanvasView({ projectId, canEdit, models, defaultModelId, edgeStyle, nodePicker, onNodePickerChange, onSelectionChange }: CanvasViewProps) {
   const store = useCanvasStore;
   const toast = useToast();
   const workbench = useWorkbench();
@@ -303,7 +304,7 @@ export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, 
     const composerOffset = type === 'generate' && !point ? 65 : 0;
     const compatible = type === 'generate' ? models.filter((model) =>
       sourceId ? model.capabilities.imageToImage : model.capabilities.textToImage) : [];
-    const model = preferredModel(compatible);
+    const model = preferredModel(compatible, defaultModelId);
     const id = uuid();
     const node = {
       id,
@@ -325,7 +326,7 @@ export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, 
     } catch (error) {
       toast.push(error instanceof Error ? error.message : '无法添加节点', 'danger');
     }
-  }, [canEdit, insertionPoint, models, projectId, store, toast]);
+  }, [canEdit, insertionPoint, models, defaultModelId, projectId, store, toast]);
 
   /* ---------- 拖线到空白处：快捷创建已连接的生图节点 ---------- */
   const onConnectEnd = useCallback<OnConnectEnd>(

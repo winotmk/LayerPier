@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { z } from 'zod';
 
 export type NodeEnv = 'development' | 'test' | 'production';
 
@@ -7,10 +8,12 @@ export interface AppConfig {
   isProduction: boolean;
   appVersion: string;
   publicOrigin: string;
+  allowedOrigins: string[];
   port: number;
   timezone: string;
   feishu: { appId: string; appSecret: string; tenantKey: string; configured: boolean };
   devMockAuth: boolean;
+  localAccounts: Array<{ openId: string; label: string; codeHash: string }>;
   databaseUrl: string;
   sessionSecret: string;
   providerMasterKey: Buffer;
@@ -36,6 +39,20 @@ const DEV_SESSION_SECRET = 'dev-only-session-secret-not-for-production-use';
 const DEV_MASTER_KEY = Buffer.alloc(32, 7).toString('base64');
 const EXAMPLE_VALUES = ['change-me', 'changeme', 'example', 'secret', 'password', 'test'];
 
+function readAccounts(path: string): AppConfig['localAccounts'] {
+  try {
+    const accounts = z.array(z.object({
+      openId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
+      label: z.string().trim().min(1).max(80),
+      codeHash: z.string().regex(/^[a-f0-9]{64}$/)
+    }).strict()).min(1).max(30).parse(JSON.parse(readFileSync(path, 'utf8')));
+    if (new Set(accounts.map(a => a.openId)).size !== accounts.length) throw new Error();
+    return accounts;
+  } catch {
+    throw new ConfigError(['AIW_DEV_ACCOUNTS_FILE（请检查账号文件和重复 ID）']);
+  }
+}
+
 function isWeak(value: string): boolean {
   const v = value.toLowerCase();
   return EXAMPLE_VALUES.some((e) => v === e || v.includes(e));
@@ -47,7 +64,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const missing: string[] = [];
 
   const appVersion = env.APP_VERSION ?? '0.0.0-dev';
-  const publicOrigin = env.PUBLIC_ORIGIN ?? (isProduction ? '' : 'http://localhost:8080');
+  const publicOrigin = (env.PUBLIC_ORIGIN ?? (isProduction ? '' : 'http://localhost:8080')).replace(/\/+$/, '');
+  const allowedOrigins = [...new Set([publicOrigin, ...(env.AIW_ADDITIONAL_ORIGINS ?? '').split(',')
+    .map(s => s.trim().replace(/\/+$/, '')).filter(Boolean)])];
+  for (const origin of allowedOrigins) {
+    try {
+      const url = new URL(origin);
+      if (url.origin !== origin || !['http:', 'https:'].includes(url.protocol) ||
+          (isProduction && url.protocol !== 'https:')) throw new Error();
+    } catch {
+      missing.push('PUBLIC_ORIGIN / AIW_ADDITIONAL_ORIGINS（请填写完整的站点来源，不含路径）');
+    }
+  }
   if (!publicOrigin) missing.push('PUBLIC_ORIGIN');
   if (isProduction && publicOrigin && !publicOrigin.startsWith('https://')) missing.push('PUBLIC_ORIGIN（生产必须为 HTTPS）');
 
@@ -58,7 +86,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (!sessionSecret) missing.push('SESSION_SECRET');
   else if (isProduction && (sessionSecret.length < 32 || isWeak(sessionSecret))) missing.push('SESSION_SECRET（至少 32 位且不得使用示例值）');
 
-  const masterKeyRaw = env.PROVIDER_MASTER_KEY ?? (isProduction ? '' : DEV_MASTER_KEY);
+  const masterKeyRaw = env.PROVIDER_MASTER_KEY_FILE
+    ? readFileSync(env.PROVIDER_MASTER_KEY_FILE, 'utf8').trim()
+    : env.PROVIDER_MASTER_KEY ?? (isProduction ? '' : DEV_MASTER_KEY);
   let providerMasterKey: Buffer = Buffer.alloc(0);
   if (!masterKeyRaw) missing.push('PROVIDER_MASTER_KEY');
   else {
@@ -71,6 +101,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   // 生产模式发现模拟身份开关开启直接拒绝启动
   const devMockAuth = (env.AIW_DEV_MOCK_AUTH ?? 'false').toLowerCase() === 'true';
   if (isProduction && devMockAuth) missing.push('AIW_DEV_MOCK_AUTH（生产模式禁止开启模拟身份）');
+  const localAccounts = devMockAuth && env.AIW_DEV_ACCOUNTS_FILE ? readAccounts(env.AIW_DEV_ACCOUNTS_FILE) : [];
+  if (devMockAuth && !localAccounts.length && nodeEnv !== 'test' &&
+      allowedOrigins.some(origin => !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin))) {
+    missing.push('AIW_DEV_ACCOUNTS_FILE（局域网模拟登录需要固定账号及登录码）');
+  }
 
   const feishu = {
     appId: env.FEISHU_APP_ID ?? '',
@@ -86,11 +121,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     nodeEnv,
     isProduction,
     appVersion,
-    publicOrigin: publicOrigin.replace(/\/+$/, ''),
+    publicOrigin,
+    allowedOrigins,
     port: Number(env.APP_PORT ?? 8080),
     timezone: env.APP_TIMEZONE ?? 'Asia/Shanghai',
     feishu,
     devMockAuth,
+    localAccounts,
     databaseUrl,
     sessionSecret,
     providerMasterKey,
@@ -109,7 +146,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 }
 
 /** 登录页展示的部署检查项。 */
-export function authMissingItems(cfg: AppConfig): string[] {
+export function authMissingItems(cfg: Pick<AppConfig, 'feishu'>): string[] {
   const missing: string[] = [];
   if (!cfg.feishu.appId) missing.push('FEISHU_APP_ID');
   if (!cfg.feishu.appSecret) missing.push('FEISHU_APP_SECRET');

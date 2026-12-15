@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { ToastProvider } from './components/ui';
 import { SessionProvider, useSession } from './state/session';
@@ -9,6 +9,7 @@ import { ProjectPage } from './pages/ProjectPage';
 import { AdminPage } from './pages/AdminPage';
 
 function RequireAuth({ children, admin = false }: { children: ReactNode; admin?: boolean }) {
+  const location = useLocation();
   const { status, user } = useSession();
   if (status === 'loading') {
     return (
@@ -16,7 +17,7 @@ function RequireAuth({ children, admin = false }: { children: ReactNode; admin?:
     );
   }
   if (status !== 'authenticated' || !user) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to={'/login?return=' + encodeURIComponent(location.pathname + location.search)} replace />;
   }
   if (admin && user.platformRole !== 'admin') {
     return (

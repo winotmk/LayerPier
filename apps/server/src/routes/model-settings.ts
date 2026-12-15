@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { SaveStudioModelSchema } from '@aiw/contracts';
+import { z } from 'zod';
+import { getDefaultModelId } from '../services/catalog.js';
 import { err } from '@aiw/domain';
 import { getAdapter } from '@aiw/providers';
 import type { AppContext } from '../context.js';
@@ -9,7 +11,8 @@ import { loadChannelConfigForCheck } from '../services/admin.js';
 import { listStudioModels, saveStudioModel } from '../services/model-settings.js';
 
 function canConfigure(ctx: AppContext, auth: AuthContext) {
-  return ctx.cfg.devMockAuth || auth.platformRole === 'admin';
+  return auth.platformRole === 'admin' ||
+    (ctx.cfg.devMockAuth && !ctx.cfg.localAccounts.length && auth.tenantKey === 'dev-tenant');
 }
 
 export function registerModelSettingsRoutes(app: FastifyInstance, ctx: AppContext) {
@@ -17,9 +20,21 @@ export function registerModelSettingsRoutes(app: FastifyInstance, ctx: AppContex
     const auth = requireAuth(req);
     return ok(req, reply, {
       models: await listStudioModels(ctx),
+      defaultModelId: await getDefaultModelId(ctx, auth.userId),
       canConfigure: canConfigure(ctx, auth),
       allowMock: ctx.cfg.allowLocalUpstream
     });
+  });
+
+  app.put('/api/v1/settings/models/default', async (req, reply) => {
+    const auth = requireAuth(req);
+    assertCsrf(req, ctx);
+    const { id } = parse(z.object({ id: z.string().uuid() }).strict(), req.body);
+    const result = await ctx.pool.query(
+      `update users set default_model_id = m.id from models m join channels c on c.id=m.channel_id
+       where users.id=$1 and m.id=$2 and m.published and m.enabled and c.enabled`, [auth.userId, id]);
+    if (!result.rowCount) throw err.notFound('模型不可用');
+    return ok(req, reply, { id });
   });
 
   app.put('/api/v1/settings/models', async (req, reply) => {

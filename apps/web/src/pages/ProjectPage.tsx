@@ -280,6 +280,7 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
                 projectId={projectId}
                 canEdit={canChangeGraph}
                 models={models}
+                defaultModelId={catalog.data?.defaultModelId}
                 edgeStyle={edgeStyle}
                 nodePicker={nodePicker}
                 onNodePickerChange={setNodePicker}

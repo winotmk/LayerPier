@@ -68,6 +68,7 @@ export type CatalogModel = z.infer<typeof CatalogModelSchema>;
 
 export const CatalogResponseSchema = z.object({
   revision: z.string(),
+  defaultModelId: z.string().uuid().nullable().optional(),
   models: z.array(CatalogModelSchema)
 });
 export type CatalogResponse = z.infer<typeof CatalogResponseSchema>;
@@ -81,6 +82,7 @@ export interface StudioModel extends CatalogModel {
 
 export interface StudioSettings {
   models: StudioModel[];
+  defaultModelId: string | null;
   canConfigure: boolean;
   allowMock: boolean;
 }

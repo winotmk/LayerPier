@@ -24,7 +24,7 @@ export async function createSession(ctx: AppContext, userId: string, userAgent?:
 export function setSessionCookie(reply: FastifyReply, ctx: AppContext, token: string): void {
   reply.setCookie(SESSION_COOKIE, token, {
     httpOnly: true,
-    secure: ctx.cfg.isProduction,
+    secure: ctx.cfg.isProduction || ctx.cfg.publicOrigin.startsWith('https:') && ctx.cfg.allowedOrigins.every(o => o.startsWith('https:')),
     sameSite: 'lax',
     path: '/',
     maxAge: IDLE_HOURS * 3600
@@ -67,6 +67,8 @@ export async function resolveSession(ctx: AppContext, token: string | undefined)
   );
   const row = res.rows[0];
   if (!row) return null;
+  if (row.tenant_key === 'dev-tenant' && (!ctx.cfg.devMockAuth ||
+      (ctx.cfg.localAccounts.length && !ctx.cfg.localAccounts.some(a => a.openId === row.open_id)))) return null;
   const now = ctx.now();
   if (row.disabled_at || row.expires_at <= now || row.absolute_expires_at <= now) return null;
 
@@ -99,8 +101,12 @@ export function assertCsrf(req: FastifyRequest, ctx: AppContext): void {
   if (typeof header !== 'string' || !safeEqual(header, auth.csrfToken)) {
     throw err.forbidden('CSRF 令牌无效，请刷新页面后重试');
   }
+  assertOrigin(req, ctx);
+}
+
+export function assertOrigin(req: FastifyRequest, ctx: AppContext): void {
   const origin = req.headers.origin;
-  if (origin && origin !== ctx.cfg.publicOrigin) {
+  if (origin && !ctx.cfg.allowedOrigins.includes(origin)) {
     throw err.forbidden('请求来源不被允许');
   }
 }

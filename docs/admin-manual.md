@@ -34,7 +34,7 @@
 1. 打开飞书开放平台（`https://open.feishu.cn/`），创建**企业自建应用**。
 2. 启用**网页应用**能力，配置工作台主页地址（一般是你的站点根路径）。
 3. 配置**可用成员范围**：首版只允许本企业成员登录。
-4. 申请**获取登录用户信息**所需的最小权限。当前实现请求的授权范围是 `contact:user.base:readonly`（见 `apps/server/src/auth/feishu.ts` 的 `authorizeUrl`），回调时会读取用户的 `open_id`、`union_id`、`name`、`avatar_url`、`tenant_key`。**在联调时请复核开放平台当前要求的权限项与授权范围**，权限不足会导致回调取不到用户信息。
+4. 当前实现仅通过[获取用户信息](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/authen-v1/user_info/get)读取 `open_id`、`name`、`avatar_url`、`tenant_key`，不额外申请通讯录或离线访问权限。
 5. 发布应用并完成**企业审批**。未审批的自建应用只有开发者本人可用。
 6. 登记重定向（回调）地址，必须与 `PUBLIC_ORIGIN` 推导出的地址**完全一致**：
 
@@ -42,7 +42,7 @@
    https://<你的域名>/api/v1/auth/feishu/callback
    ```
 
-7. 把 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_TENANT_KEY` 写入 `.env` 并重启应用。
+7. 已有管理员可在「管理后台 → 飞书登录」填写 App ID、App Secret 和 Tenant Key 并启用。[本机配置步骤](feishu-local.md)列出了需要打开的网页。首次部署也可用 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_TENANT_KEY` 初始化环境。数据库中的设置优先，包括暂停状态。
 
 **国内飞书与海外 Lark 域名不混用**。内网域名必须在目标企业的飞书后台**实际验证通过**。
 
@@ -50,11 +50,11 @@
 
 | 步骤 | 实现 |
 | --- | --- |
-| 生成 state | 32 字节随机数，服务端只存 SHA-256 摘要；绑定 `digest(ip + user-agent)`；站内返回路径只允许以 `/` 开头且不以 `//` 开头；有效期 5 分钟 |
-| 跳转授权 | 携带 `code_challenge`（S256），支持 PKCE |
+| 生成 state | 32 字节随机数，服务端只存 SHA-256 摘要，绑定浏览器临时 Cookie、应用、企业与回调站点。仅允许返回项目列表、管理页或项目画布，5 分钟内有效 |
+| 跳转授权 | 携带 PKCE S256 挑战值，使用 OAuth v3 换取令牌 |
 | 回调校验 | 原子消费 state（`used_at is null and expires_at > now()`）、校验浏览器绑定 |
-| 换取身份 | 授权码换 `user_access_token`，再取用户信息；校验 `tenant_key` 必须等于 `FEISHU_TENANT_KEY` |
-| 建立会话 | 生成本站随机会话，**只存摘要**；Cookie `HttpOnly` / `Secure` / `SameSite=Lax` |
+| 换取身份 | 使用 `user_access_token` 获取用户信息。企业标识缺失或与配置不符时拒绝登录 |
+| 建立会话 | 本站随机会话只存摘要，Cookie 使用 `HttpOnly` 和 `SameSite=Lax`，生产模式启用 `Secure` |
 | 令牌处理 | 只在登录时使用飞书令牌，**不长期保存飞书令牌** |
 
 ### 2.3 离职处理（首版无自动同步）

@@ -1,6 +1,7 @@
 import * as Tabs from '@radix-ui/react-tabs';
-import { Activity, Boxes, Plug, ScrollText, Server, Users } from 'lucide-react';
-import { useState } from 'react';
+import { Activity, ArrowLeft, LogIn, Boxes, Plug, ScrollText, Server, Users } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { FeishuTab } from './admin/FeishuTab';
 import { ChannelsTab } from './admin/ChannelsTab';
 import { ModelsTab } from './admin/ModelsTab';
 import { UsersTab } from './admin/UsersTab';
@@ -11,24 +12,24 @@ const TABS = [
   { key: 'channels', label: '渠道', icon: Plug },
   { key: 'models', label: '模型', icon: Boxes },
   { key: 'users', label: '成员', icon: Users },
+  { key: 'feishu', label: '飞书登录', icon: LogIn },
   { key: 'jobs', label: '任务与用量', icon: Activity },
   { key: 'audit', label: '审计', icon: ScrollText },
   { key: 'health', label: '系统', icon: Server }
 ] as const;
 
-type TabKey = (typeof TABS)[number]['key'];
-
 export function AdminPage() {
-  const [tab, setTab] = useState<TabKey>('channels');
+  const [params, setParams] = useSearchParams();
+  const tab = TABS.find(item => item.key === params.get('tab'))?.key ?? 'channels';
 
   return (
     <div className="flex h-full flex-col bg-canvas">
       <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-panel px-4">
-        <span className="text-[14px] font-semibold text-ink">管理后台</span>
-        <span className="text-[12px] text-muted">渠道 · 模型 · 成员 · 用量 · 审计 · 运维</span>
+        <Link to="/projects" className="flex items-center gap-1 text-xs text-muted hover:text-ink"><ArrowLeft size={14} /> 工作台</Link>
+        <span className="border-l border-line-2 pl-3 text-sm font-semibold">管理后台</span>
       </header>
-      <Tabs.Root value={tab} onValueChange={(value) => setTab(value as TabKey)} className="flex min-h-0 flex-1 flex-col">
-        <Tabs.List className="flex shrink-0 gap-1 border-b border-line bg-panel px-3 py-1.5">
+      <Tabs.Root value={tab} onValueChange={value => setParams({ tab: value })} className="flex min-h-0 flex-1 flex-col">
+        <Tabs.List className="flex shrink-0 gap-1 overflow-x-auto whitespace-nowrap border-b border-line bg-panel px-3 py-1.5">
           {TABS.map((item) => {
             const Icon = item.icon;
             return (
@@ -52,6 +53,7 @@ export function AdminPage() {
           <Tabs.Content value="users">
             <UsersTab />
           </Tabs.Content>
+          <Tabs.Content value="feishu"><FeishuTab /></Tabs.Content>
           <Tabs.Content value="jobs">
             <JobsTab />
           </Tabs.Content>

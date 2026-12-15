@@ -89,7 +89,7 @@ export function createHub(ctx: AppContext): RealtimeHub {
       server.use(async (socket, next) => {
         try {
           const origin = socket.handshake.headers.origin;
-          if (origin && origin !== ctx.cfg.publicOrigin) return next(new Error('FORBIDDEN_ORIGIN'));
+          if (origin && !ctx.cfg.allowedOrigins.includes(origin)) return next(new Error('FORBIDDEN_ORIGIN'));
           const cookies = parseCookies(socket.handshake.headers.cookie);
           const auth = await resolveSession(ctx, cookies.aiw_session);
           if (!auth) return next(new Error('UNAUTHORIZED'));
