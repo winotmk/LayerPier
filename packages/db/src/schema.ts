@@ -200,6 +200,7 @@ export const versions = pgTable('versions', {
   configSnapshot: jsonb('config_snapshot'),
   inputHash: text('input_hash'),
   basedOnOldConfig: boolean('based_on_old_config').notNull().default(false),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 });
 

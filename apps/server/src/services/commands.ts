@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import type { CommandEnvelope, CommandResult, CommandType, GenerateParams, ModelCapabilities, NodeDTO } from '@aiw/contracts';
+import type { CommandEnvelope, CommandResult, CommandType, GenerateParams, ModelCapabilities, NodeDTO, NodeEdit } from '@aiw/contracts';
 import { CommandEnvelopeSchema, CommandPayloadSchemas, GenerateParamsSchema, NoteParamsSchema } from '@aiw/contracts';
-import { err, getReferenceImageLimit, incompatibleFields, downstreamNodes, validateConnect, validateReorder, type GraphEdge, type GraphNode } from '@aiw/domain';
+import { err, getReferenceImageLimit, incompatibleFields, mergeParams, downstreamNodes, validateConnect, validateReorder, type GraphEdge, type GraphNode } from '@aiw/domain';
 import type { AppContext } from '../context.js';
 import { digest } from '../crypto.js';
 import { parse, type AuthContext } from '../http.js';
@@ -12,6 +12,7 @@ const EVENT_KIND: Record<CommandType, string> = {
   'node.create': 'node.created',
   'node.createWithInputs': 'node.created',
   'node.patch': 'node.patched',
+  'node.edit': 'node.patched',
   'node.moveMany': 'node.moved',
   'node.delete': 'node.deleted',
   'node.restore': 'node.restored',
@@ -22,6 +23,7 @@ const EVENT_KIND: Record<CommandType, string> = {
   'edge.setMode': 'edge.modeChanged',
   'edge.remove': 'edge.removed',
   'version.select': 'version.selected',
+  'version.delete': 'version.deleted',
   'project.rename': 'project.renamed'
 };
 
@@ -150,6 +152,31 @@ async function attachAssetFile(q: Queryable, projectId: string, auth: AuthContex
   return { op: 'version.created', version: await loadVersion(q, versionId) };
 }
 
+async function saveNodeFields(q: Queryable, row: any, edit: NodeEdit, replaceParams = false) {
+  const raw = replaceParams ? edit.params : mergeParams(row.params, edit.params);
+  const params = normalizeNodeParams(row.type, raw);
+  const modelId = edit.modelId === undefined ? row.model_id : edit.modelId;
+  if (row.type === 'generate') {
+    const count = await inputCountOf(q, row.id);
+    const limit = getReferenceImageLimit(params as GenerateParams);
+    if (limit < getReferenceImageLimit(row.params)) assertReferenceCount(limit, count);
+    assertModelCompatible(await modelCapabilities(q, modelId), params as GenerateParams, count);
+  }
+  const updated = await q.query(
+    `update nodes set name = coalesce($2, name), params = $3, model_id = $4,
+                      content_rev = content_rev + 1, updated_at = now()
+      where id = $1 returning *`,
+    [row.id, edit.name ?? null, JSON.stringify(params), modelId]
+  );
+  return { op: 'node.upsert', node: mapNode(updated.rows[0]) };
+}
+
+async function assertActiveVersion(q: Queryable, sourceId: string, versionId: string | null | undefined) {
+  if (!versionId) throw err.unprocessable('固定引用必须指定版本');
+  const v = await q.query('select id from versions where id = $1 and node_id = $2 and deleted_at is null', [versionId, sourceId]);
+  if (!v.rows[0]) throw err.unprocessable('固定版本已删除或不属于来源节点');
+}
+
 async function applyCommand(
   q: Queryable,
   projectId: string,
@@ -208,6 +235,7 @@ async function applyCommand(
           mode: input.mode,
           pinnedVersionId: input.pinnedVersionId
         });
+        if (input.mode === 'pinned') await assertActiveVersion(q, input.sourceId, input.pinnedVersionId);
         if (used.has(position)) throw err.unprocessable('输入位置冲突');
         used.add(position);
         const edgeId = randomUUID();
@@ -237,33 +265,32 @@ async function applyCommand(
       await assertLeaseFree(q, payload.nodeId, auth, leaseId);
       assertExpectedRev(expectedRevs, payload.nodeId, Number(row.content_rev), 'contentRev');
 
-      const nextParams = payload.params !== undefined ? normalizeNodeParams(row.type, payload.params) : (row.params ?? {});
-      const nextModelId = payload.modelId !== undefined ? payload.modelId : row.model_id;
-      if (row.type === 'generate') {
-        const count = await inputCountOf(q, payload.nodeId);
-        const previousLimit = getReferenceImageLimit(row.params ?? {});
-        const nextLimit = getReferenceImageLimit(nextParams as GenerateParams);
-        if (nextLimit < previousLimit) assertReferenceCount(nextLimit, count);
-        assertModelCompatible(await modelCapabilities(q, nextModelId), nextParams as GenerateParams, count);
+      changes.push(await saveNodeFields(q, row, payload, payload.params !== undefined));
+      break;
+    }
+
+    case 'node.edit': {
+      // 项目行锁保证读到最新字段。多选编辑在同一事务中全部通过才提交。
+      const edits: NodeEdit[] = payload.edits;
+      if (new Set(edits.map((edit) => edit.nodeId)).size !== edits.length) throw err.unprocessable('选区中有重复节点');
+      let type: string | undefined;
+      for (const edit of edits) {
+        const row = await getNodeRow(q, projectId, edit.nodeId);
+        if (type && type !== row.type) throw err.unprocessable('只能批量编辑同类型节点');
+        type = row.type;
+        if (row.type !== 'generate' && edit.modelId !== undefined) throw err.unprocessable('只有生图节点可以设置模型');
+        if (row.type === 'asset' && edit.params) throw err.unprocessable('素材节点没有可编辑参数');
+        assertExpectedRev(expectedRevs, row.id, Number(row.content_rev), 'contentRev');
+        changes.push(await saveNodeFields(q, row, edit));
       }
-      await q.query(
-        `update nodes set name = coalesce($2, name), params = $3, model_id = $4,
-                          content_rev = content_rev + 1, updated_at = now()
-          where id = $1`,
-        [payload.nodeId, payload.name ?? null, JSON.stringify(nextParams), nextModelId ?? null]
-      );
-      changes.push({ op: 'node.upsert', node: await nodeDTO(q, payload.nodeId) });
       break;
     }
 
     case 'node.moveMany': {
-      const ids = (payload.moves as Array<{ nodeId: string }>).map((m) => m.nodeId).sort();
-      const rows = [];
-      for (const id of ids) {
-        const row = await getNodeRow(q, projectId, id);
-        await assertLeaseFree(q, id, auth, leaseId);
-        assertExpectedRev(expectedRevs, id, Number(row.layout_rev), 'layoutRev');
-        rows.push(row);
+      // 位置与参数独立；普通拖动按松手顺序提交，撤销仍可指定布局修订号。
+      for (const { nodeId } of payload.moves) {
+        const row = await getNodeRow(q, projectId, nodeId);
+        assertExpectedRev(expectedRevs, nodeId, Number(row.layout_rev), 'layoutRev');
       }
       for (const m of payload.moves as Array<{ nodeId: string; x: number; y: number }>) {
         await q.query(
@@ -313,6 +340,7 @@ async function applyCommand(
           changes.push({ op: 'edge.upsert', edge: mapEdge(edgeRow.rows[0]) });
         }
         await q.query('update nodes set content_rev = content_rev + 1, updated_at = now() where id = $1', [targetId]);
+        changes.push({ op: 'node.upsert', node: await nodeDTO(q, targetId) });
       }
       await q.query('update nodes set deleted_at = now(), content_rev = content_rev + 1, updated_at = now() where id = $1', [payload.nodeId]);
       await q.query('delete from node_leases where node_id = $1', [payload.nodeId]);
@@ -364,6 +392,7 @@ async function applyCommand(
           assertReferenceCount(getReferenceImageLimit(params as GenerateParams, caps), positions.size);
         }
         for (const input of version.inputs) {
+          await assertActiveVersion(q, input.sourceNodeId, input.sourceVersionId);
           const existing = edges.find((e) => e.position === input.position);
           const srcNode = graph.nodeRows.get(input.sourceNodeId);
           if (!srcNode || srcNode.deleted_at) {
@@ -427,10 +456,7 @@ async function applyCommand(
       const caps = await modelCapabilities(q, target.model_id);
       assertReferenceCount(getReferenceImageLimit(target.params ?? {}, caps), count + 1);
 
-      if (payload.mode === 'pinned' && payload.pinnedVersionId) {
-        const v = await q.query('select id from versions where id = $1 and node_id = $2', [payload.pinnedVersionId, payload.sourceId]);
-        if (!v.rows[0]) throw err.unprocessable('固定版本必须属于来源节点');
-      }
+      if (payload.mode === 'pinned') await assertActiveVersion(q, payload.sourceId, payload.pinnedVersionId);
 
       const edgeId = payload.id ?? randomUUID();
       await q.query(
@@ -484,9 +510,7 @@ async function applyCommand(
       let pinned: string | null = null;
       if (payload.mode === 'pinned') {
         pinned = payload.pinnedVersionId ?? null;
-        if (!pinned) throw err.unprocessable('固定引用必须指定版本');
-        const v = await q.query('select id from versions where id = $1 and node_id = $2', [pinned, edge.source_id]);
-        if (!v.rows[0]) throw err.unprocessable('固定版本必须属于来源节点');
+        await assertActiveVersion(q, edge.source_id, pinned);
       }
       await q.query(
         'update edges set mode = $2, pinned_version_id = $3, rev = rev + 1, updated_at = now() where id = $1',
@@ -522,17 +546,34 @@ async function applyCommand(
       break;
     }
 
-    case 'version.select': {
-      const row = await getNodeRow(q, projectId, payload.nodeId);
-      await assertLeaseFree(q, payload.nodeId, auth, leaseId);
-      const v = await q.query('select id from versions where id = $1 and node_id = $2', [payload.versionId, payload.nodeId]);
-      if (!v.rows[0]) throw err.notFound('版本不属于该节点');
+    case 'version.select':
+    case 'version.delete': {
+      const { nodeId, versionId } = payload;
+      const row = await getNodeRow(q, projectId, nodeId);
+      const version = await loadVersion(q, versionId);
+      if (!version || version.nodeId !== nodeId) throw err.notFound('版本已删除或不属于该节点');
+      let selected: typeof version | null = version;
+      if (type === 'version.delete') {
+        const pinned = await q.query(
+          'select id from edges where pinned_version_id = $1 and deleted_at is null limit 1', [versionId]
+        );
+        if (pinned.rows.length) throw err.unprocessable('下游已固定此版本，请先在参考图中取消固定');
+        await q.query('update versions set deleted_at = now() where id = $1', [versionId]);
+        await q.query('update projects set cover_version_id = null where id = $1 and cover_version_id = $2', [projectId, versionId]);
+        changes.push({ op: 'version.deleted', nodeId, versionId });
+        if (row.current_version_id !== versionId) break;
+        const next = await q.query(
+          'select id from versions where node_id = $1 and deleted_at is null order by number desc limit 1', [nodeId]
+        );
+        selected = next.rows[0] ? await loadVersion(q, next.rows[0].id) : null;
+      }
       await q.query(
         'update nodes set current_version_id = $2, output_rev = output_rev + 1, updated_at = now() where id = $1',
-        [payload.nodeId, payload.versionId]
+        [nodeId, selected?.id ?? null]
       );
-      changes.push({ op: 'version.selected', nodeId: payload.nodeId, versionId: payload.versionId });
-      changes.push({ op: 'node.upsert', node: await nodeDTO(q, payload.nodeId) });
+      // 初始快照仅包含当前和固定的图片，切回旧版本时同步完整图片信息。
+      changes.push({ op: 'version.selected', nodeId, versionId: selected?.id ?? null, version: selected });
+      changes.push({ op: 'node.upsert', node: await nodeDTO(q, nodeId) });
       break;
     }
 

@@ -1,7 +1,7 @@
 import { Handle, Position, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
-  Copy, Download, History, ImageIcon, ImagePlus, Loader2, Maximize2, MoreHorizontal, Play, Sparkles, SquarePen, StickyNote, Trash2, Upload
+  ChevronDown, Copy, Download, History, ImageIcon, ImagePlus, Loader2, Maximize2, MoreHorizontal, Play, Sparkles, SquarePen, StickyNote, Trash2, Upload
 } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ACTIVE_JOB_STATUSES, type EdgeDTO, type GenerateParams, type NodeStatus, type NodeType } from '@aiw/contracts';
@@ -131,7 +131,8 @@ function ImageNodeCard({ id, selected, type }: Pick<NodeProps, 'id' | 'selected'
   const version = useCanvasStore((state) => state.display.versions.find((item) => item.id === node?.currentVersionId));
   const status = useCanvasStore((state) => state.statuses[id]);
   const highlighted = useCanvasStore((state) => state.highlight.includes(id));
-  const lease = useCanvasStore((state) => state.leases[id]?.userId !== state.me?.id ? state.leases[id] : undefined);
+  const collaborator = useCanvasStore((state) => state.presence.find((user) =>
+    user.userId !== state.me?.id && user.selection?.includes(id)));
   const jobs = useCanvasStore((state) => state.jobs);
   const edges = useCanvasStore((state) => state.display.edges);
   const inputs = useMemo(() => type === 'generate'
@@ -156,7 +157,7 @@ function ImageNodeCard({ id, selected, type }: Pick<NodeProps, 'id' | 'selected'
   return (
     <div data-node-id={id} className={'w-64 rounded-xl border bg-panel shadow-xl transition-colors ' + border}>
       <NodeHeader id={id} name={node.name} type={type} status={status} hasVersion={Boolean(version)} busy={busy} />
-      {lease ? <p className="truncate px-2.5 pb-1 text-[11px] text-warn">{lease.displayName} 正在编辑</p> : null}
+      {collaborator && <span className="pointer-events-none absolute -top-6 left-1 max-w-44 truncate rounded-md border border-accent-dim bg-panel px-2 py-0.5 text-[11px] text-accent">{collaborator.displayName} 已选中</span>}
       <div className="relative mx-2.5 h-36 overflow-hidden rounded-lg border border-line bg-canvas-2">
         {version ? (
           <img src={version.thumbUrl} alt={node.name + '缩略图'} onDoubleClick={() => setPreview(true)} draggable={false} decoding="async" className="size-full object-contain" />
@@ -186,9 +187,15 @@ function ImageNodeCard({ id, selected, type }: Pick<NodeProps, 'id' | 'selected'
         {type === 'generate' ? <span>{inputs.length ? inputs.length + ' 张参考图' : '文生图'}</span> : null}
         {version ? (
           <>
-            <span className={type === 'generate' ? 'ml-auto' : ''}>v{version.number} · {version.width}×{version.height}</span>
+            <button type="button" className="nodrag flex items-center gap-1 rounded border border-line-2 bg-panel-2 px-1.5 py-0.5 text-ink hover:border-accent-dim"
+              aria-label={'查看版本，当前 v' + version.number} title="切换或删除版本" onClick={() => workbench.openHistory(id)}>
+              <img src={version.thumbUrl} alt="" className="size-4 rounded-sm object-cover" /> v{version.number} <ChevronDown size={11} />
+            </button>
+            <span className="text-faint">{version.width}×{version.height}</span>
             <button type="button" aria-label="查看大图" className="nodrag ml-auto rounded p-1 hover:bg-panel-3 hover:text-ink" onClick={() => setPreview(true)}><Maximize2 size={12} /></button>
           </>
+        ) : node.nextVersion > 1 ? (
+          <button type="button" className="nodrag ml-auto flex items-center gap-1 hover:text-accent" onClick={() => workbench.openHistory(id)}><History size={12} /> 历史版本</button>
         ) : type === 'asset' && workbench.canEdit ? <span>也可直接粘贴</span> : null}
       </div>
       {type === 'generate' ? <ReferenceHandles nodeId={id} inputs={inputs} open={workbench.canEdit && inputs.length < referenceLimit} /> : null}

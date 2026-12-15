@@ -196,6 +196,50 @@ describe('M4 生成与版本', () => {
     expect(st[D]?.kind).toBe('ok');
   }, 120000);
 
+  it('重跑保留版本，切回旧输出可供下游生成，删除回退且保留历史输入', async () => {
+    if (!t) return;
+    const source = await createGenerate('输出', '初稿');
+    const target = await createGenerate('下游', '引用选中稿', [source]);
+    const generate = async () => {
+      const submitted = await run(source);
+      const job = await waitJob(submitted.body.data.jobId);
+      expect(job.status).toBe('succeeded');
+      return job.resultVersionIds[0] as string;
+    };
+    const v1 = await generate();
+    await command(owner, { type: 'node.edit', payload: { edits: [{ nodeId: source, params: { prompt: '改稿' } }] } });
+    const v2 = await generate();
+    const choose = (versionId: string) => command(owner, { type: 'version.select', payload: { nodeId: source, versionId } });
+    const remove = (versionId: string) => command(owner, { type: 'version.delete', payload: { nodeId: source, versionId } });
+    const selected = await choose(v1);
+    expect(selected.json().data.changes[0].version).toMatchObject({ id: v1, number: 1, thumbUrl: expect.any(String) });
+    const snap = await snapshot();
+    const downstream = snap.nodes.find((n) => n.id === target)!;
+    const result = await t.app.inject({
+      method: 'POST', url: `/api/v1/nodes/${target}/jobs`, headers: authHeaders(owner),
+      payload: { requestId: opId(), expectedContentRev: downstream.contentRev, expectedInputVersionIds: [v1] }
+    });
+    expect(result.statusCode).toBe(202);
+    const job = await waitJob(result.json().data.jobId);
+    expect(job.status).toBe('succeeded');
+    const edgeId = snap.edges.find((edge) => edge.targetId === target)!.id;
+    await command(owner, { type: 'edge.setMode', payload: { edgeId, mode: 'pinned', pinnedVersionId: v1 } });
+    expect((await remove(v1)).statusCode).toBe(422);
+    await command(owner, { type: 'edge.setMode', payload: { edgeId, mode: 'follow' } });
+    const removed = await remove(v1);
+    expect(removed.statusCode).toBe(200);
+    expect(removed.json().data.changes[1].version.id).toBe(v2);
+    expect((await choose(v1)).statusCode).toBe(404);
+    const history = await t.app.inject({ method: 'GET', url: `/api/v1/nodes/${source}/versions`, headers: authHeaders(owner) });
+    expect(history.json().data.map((v: { id: string }) => v.id)).toEqual([v2]);
+    const frozen = await t.app.inject({ method: 'GET', url: `/api/v1/versions/${job.resultVersionIds[0]}`, headers: authHeaders(owner) });
+    expect(frozen.json().data.inputs[0].sourceVersionId).toBe(v1);
+    expect((await remove(v2)).statusCode).toBe(200);
+    expect((await snapshot()).nodes.find((node) => node.id === source)?.currentVersionId).toBeNull();
+    const v3 = await generate();
+    expect((await snapshot()).versions.find((version) => version.id === v3)?.number).toBe(3);
+  });
+
   it('A09：双击生成与请求重发只产生一条任务、一次外发', async () => {
     if (!t) return;
     const requestId = crypto.randomUUID();

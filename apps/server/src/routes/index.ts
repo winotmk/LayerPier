@@ -7,6 +7,7 @@ import { registerGraphRoutes } from './graph.js';
 import { registerFileRoutes } from './files.js';
 import { registerVersionRoutes } from './versions.js';
 import { registerJobRoutes } from './jobs.js';
+import { registerModelSettingsRoutes } from './model-settings.js';
 import { registerAdminRoutes } from './admin.js';
 
 export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -18,4 +19,5 @@ export function registerRoutes(app: FastifyInstance, ctx: AppContext): void {
   registerVersionRoutes(app, ctx);
   registerJobRoutes(app, ctx);
   registerAdminRoutes(app, ctx);
+  registerModelSettingsRoutes(app, ctx);
 }

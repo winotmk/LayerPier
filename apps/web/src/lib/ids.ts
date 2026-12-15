@@ -13,17 +13,3 @@ export function uuid(): string {
   const hex = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
-
-/** 浏览器标签页标识：租约绑定用户与标签页。 */
-export function tabId(): string {
-  const key = 'aiw.tabId';
-  try {
-    const existing = sessionStorage.getItem(key);
-    if (existing) return existing;
-    const value = uuid();
-    sessionStorage.setItem(key, value);
-    return value;
-  } catch {
-    return uuid();
-  }
-}

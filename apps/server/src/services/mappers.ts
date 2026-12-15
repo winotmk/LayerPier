@@ -87,7 +87,7 @@ export function mapVersion(r: any, inputs: any[]): VersionDTO {
 }
 
 export async function loadVersion(q: Queryable, versionId: string): Promise<VersionDTO | null> {
-  const res = await q.query(`${VERSION_SELECT} where v.id = $1`, [versionId]);
+  const res = await q.query(`${VERSION_SELECT} where v.id = $1 and v.deleted_at is null`, [versionId]);
   const row = res.rows[0];
   if (!row) return null;
   const inputs = await q.query(`${VERSION_INPUT_SELECT} where vi.version_id = $1`, [versionId]);

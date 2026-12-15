@@ -12,7 +12,7 @@ import {
   LogOut,
   Plus,
   Redo2,
-  Settings2,
+  Waypoints,
   Undo2,
   Users,
   XCircle
@@ -23,6 +23,7 @@ import { useCanvasStore } from '../state/canvas';
 import { useSession } from '../state/session';
 import { requestUpload } from '../lib/uploadBus';
 import type { EdgeStyle } from './canvas/edges';
+import { ModelSettings } from './ModelSettings';
 import { Button, useToast } from './ui';
 
 export interface TopBarProps {
@@ -175,7 +176,7 @@ export function TopBar({
         </Button>
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
-            <Button size="sm" variant="ghost" aria-label="画布设置" title="画布设置"><Settings2 size={15} /></Button>
+            <Button size="sm" variant="ghost" aria-label="画布设置" title="画布设置"><Waypoints size={15} /></Button>
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
             <DropdownMenu.Content align="start" sideOffset={7} className="z-50 min-w-36 rounded-lg border border-line-2 bg-panel-2 p-1 shadow-xl">
@@ -194,6 +195,7 @@ export function TopBar({
 
       <div className="ml-auto flex shrink-0 items-center gap-1 lg:gap-2">
         <PresenceAvatars />
+        <ModelSettings compact />
         <Button size="sm" variant="ghost" onClick={onOpenJobs}>
           <ImagePlus size={13} /> 任务 {activeJobCount > 0 ? <span className="rounded bg-accent/10 px-1 text-accent">{activeJobCount}</span> : null}
         </Button>

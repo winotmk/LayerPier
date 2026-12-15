@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+export const AIHUBMIX_GEMINI_BASE_URL = 'https://aihubmix.com/gemini/v1beta';
+export const NANO_BANANA_3 = 'gemini-nano-banana-3';
+
 export const ProtocolSchema = z.enum(['openai-images', 'gemini', 'minimax-h3-image', 'mock']);
 export type Protocol = z.infer<typeof ProtocolSchema>;
 
@@ -68,3 +71,28 @@ export const CatalogResponseSchema = z.object({
   models: z.array(CatalogModelSchema)
 });
 export type CatalogResponse = z.infer<typeof CatalogResponseSchema>;
+
+export interface StudioModel extends CatalogModel {
+  baseUrl: string;
+  channelRevision: number;
+  secretConfigured: boolean;
+  secretUpdatedAt: string | null;
+}
+
+export interface StudioSettings {
+  models: StudioModel[];
+  canConfigure: boolean;
+  allowMock: boolean;
+}
+
+export const SaveStudioModelSchema = z.object({
+  id: z.string().uuid(),
+  revisionId: z.string().uuid().optional(),
+  channelRevision: z.number().int().positive().optional(),
+  protocol: ProtocolSchema,
+  alias: z.string().trim().min(1).max(80),
+  externalId: z.string().trim().min(1).max(160),
+  baseUrl: z.string().trim().url().max(300),
+  secret: z.string().trim().min(1).max(2000).optional()
+}).strict();
+export type SaveStudioModel = z.infer<typeof SaveStudioModelSchema>;

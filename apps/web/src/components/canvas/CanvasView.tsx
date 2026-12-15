@@ -6,6 +6,8 @@ import {
   ReactFlow,
   ReactFlowProvider,
   SelectionMode,
+  getViewportForBounds,
+  getNodesBounds as boundsOfNodes,
   useReactFlow,
   useViewport,
   ViewportPortal,
@@ -15,14 +17,16 @@ import {
   type OnNodeDrag,
   type Node as FlowNode,
   type NodeChange,
+  type Viewport,
   type OnSelectionChangeParams
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { ImagePlus, Maximize, Minus, Plus, Sparkles } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CatalogModel, FileDTO, NodeType } from '@aiw/contracts';
 import { api } from '../../lib/api';
 import { uuid } from '../../lib/ids';
+import { preferredModel } from '../../lib/model';
 import { useCanvasStore } from '../../state/canvas';
 import { emitDragPreview, emitPresence } from '../../hooks/useProjectSync';
 import { onUploadRequest } from '../../lib/uploadBus';
@@ -61,6 +65,16 @@ export interface CanvasViewProps {
   onSelectionChange?: (ids: string[]) => void;
 }
 
+function readViewport(key: string): Viewport | undefined {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y) &&
+      Number.isFinite(saved.zoom) && saved.zoom >= 0.15 && saved.zoom <= 3) return saved;
+  } catch {
+    // 存储不可用时适配当前项目。
+  }
+}
+
 function findNodeIdAt(x: number, y: number): string | null {
   const element = document.elementFromPoint(x, y);
   const holder = element?.closest('[data-node-id]') as HTMLElement | null;
@@ -93,7 +107,7 @@ export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, 
   const store = useCanvasStore;
   const toast = useToast();
   const workbench = useWorkbench();
-  const { screenToFlowPosition, fitView, getNodesBounds, getViewport } = useReactFlow();
+  const { screenToFlowPosition, fitView, getNodesBounds, getViewport, setViewport, viewportInitialized } = useReactFlow();
 
   const display = useCanvasStore((s) => s.display);
   const selection = useCanvasStore((s) => s.selection);
@@ -102,7 +116,10 @@ export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, 
   const dragPositions = useCanvasStore((s) => s.dragPositions);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const fitInitially = useRef(display.nodes.some((node) => !node.deletedAt));
+  const viewportKey = 'layerpier.viewport.' + myId + '.' + projectId;
+  const [initialViewport] = useState(() => readViewport(viewportKey));
+  const fitInitially = useRef(!initialViewport && display.nodes.some((node) => !node.deletedAt));
+  const [measurements, setMeasurements] = useState<Record<string, { width: number; height: number }>>({});
   const pointerRef = useRef<Point | null>(null);
   const dragRef = useRef<{ dragId: string; ids: string[]; start: Map<string, Point> } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -136,11 +153,26 @@ export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, 
           type: n.type,
           position: dragPositions[n.id] ?? { x: n.x, y: n.y },
           data: EMPTY_DATA,
+          measured: measurements[n.id],
           selected: selection.includes(n.id),
           draggable: canEdit
         })),
-    [display.nodes, selection, canEdit, dragPositions]
+    [display.nodes, selection, canEdit, dragPositions, measurements]
   );
+
+  // 受控节点必须保留测量值，否则重新选择或远端更新时会丢失节点范围。
+  useLayoutEffect(() => {
+    const canvas = containerRef.current;
+    if (!fitInitially.current || !canvas || !viewportInitialized || !flowNodes.length) return;
+    if (flowNodes.some((node) => !node.measured?.width || !node.measured.height)) return;
+    const bounds = boundsOfNodes(flowNodes);
+    if (!canvas.clientWidth || !canvas.clientHeight) return;
+    fitInitially.current = false;
+    const viewport = getViewportForBounds(bounds, canvas.clientWidth, canvas.clientHeight, 0.15, 1.15, 0.2);
+    const free = Math.max(0, canvas.clientHeight - bounds.height * viewport.zoom);
+    viewport.y -= Math.min(182, free * 0.32);
+    void setViewport(viewport);
+  }, [viewportInitialized, setViewport, flowNodes]);
 
   const flowEdges: Edge[] = useMemo(
     () =>
@@ -218,6 +250,18 @@ export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, 
   );
 
   const onNodesChange = useCallback((changes: NodeChange[]) => {
+    const dimensions = changes.filter((change) => change.type === 'dimensions');
+    if (dimensions.length) {
+      setMeasurements((previous) => {
+        let next = previous;
+        for (const { id, dimensions: size } of dimensions) {
+          if (!size || (size.width === previous[id]?.width && size.height === previous[id]?.height)) continue;
+          if (next === previous) next = { ...previous };
+          next[id] = size;
+        }
+        return next;
+      });
+    }
     // 受控模式下由应用维护选中状态与拖动预览；持久位置统一走命令提交
     const selectChanges = changes.filter((c) => c.type === 'select') as Array<{ id: string; selected: boolean }>;
     if (selectChanges.length) {
@@ -259,7 +303,7 @@ export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, 
     const composerOffset = type === 'generate' && !point ? 65 : 0;
     const compatible = type === 'generate' ? models.filter((model) =>
       sourceId ? model.capabilities.imageToImage : model.capabilities.textToImage) : [];
-    const model = compatible[0];
+    const model = preferredModel(compatible);
     const id = uuid();
     const node = {
       id,
@@ -313,9 +357,9 @@ export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, 
 
   /* ---------- 拖动 ---------- */
   const onNodeDragStart = useCallback<OnNodeDrag>(
-    async (_event, node) => {
+    (_event, node, dragged) => {
       if (!canEdit) return;
-      const ids = selection.includes(node.id) ? selection : [node.id];
+      const ids = dragged.length ? dragged.map((item) => item.id) : [node.id];
       const start = new Map<string, { x: number; y: number }>();
       for (const id of ids) {
         const target = display.nodes.find((n) => n.id === id);
@@ -326,9 +370,8 @@ export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, 
         ids,
         start
       };
-      await store.getState().acquireLease(ids);
     },
-    [canEdit, selection, display.nodes, store]
+    [canEdit, display.nodes]
   );
 
   const onNodeDrag = useCallback<OnNodeDrag>(
@@ -361,13 +404,9 @@ export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, 
           return { nodeId: id, x: Math.round(base.x + dx), y: Math.round(base.y + dy) };
         })
         .filter((m): m is { nodeId: string; x: number; y: number } => m !== null);
-      if (moves.length) {
-        void store.getState().moveNodes(moves).finally(() => {
-          store.getState().clearDragPositions();
-        });
-      } else {
-        store.getState().clearDragPositions();
-      }
+      // 命令入队即接管预览，避免上一次请求返回时清掉下一次拖动。
+      if (moves.length && (dx || dy)) void store.getState().moveNodes(moves);
+      store.getState().clearDragPositions();
     },
     [projectId, store]
   );
@@ -574,7 +613,16 @@ export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, 
         selectionOnDrag
         panOnDrag={[1]}
         panActivationKeyCode="Space"
-        multiSelectionKeyCode="Shift"
+        multiSelectionKeyCode={['Shift', 'Control', 'Meta']}
+        deleteKeyCode={null}
+        defaultViewport={initialViewport}
+        onMoveEnd={(_event, viewport) => {
+          try {
+            localStorage.setItem(viewportKey, JSON.stringify(viewport));
+          } catch {
+            // 平移和缩放始终只影响本机视角。
+          }
+        }}
         selectionMode={SelectionMode.Partial}
         zoomOnScroll
         zoomOnDoubleClick={false}
@@ -584,8 +632,6 @@ export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, 
         connectionLineType={edgeStyle === 'curve' ? ConnectionLineType.Bezier : ConnectionLineType.SmoothStep}
         connectionRadius={18}
         defaultEdgeOptions={{ type: 'workbench' }}
-        fitView={fitInitially.current}
-        fitViewOptions={{ padding: 0.25, maxZoom: 1.15 }}
       >
         <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="var(--color-line-2)" />
         <ViewportPortal>
@@ -676,7 +722,7 @@ export function CanvasView({ projectId, canEdit, models, edgeStyle, nodePicker, 
       ) : null}
     </div>
     <div className="flex h-9 shrink-0 items-center gap-2 border-t border-line bg-canvas px-3">
-      {canEdit ? <span className="truncate text-[11px] text-muted">拖入图片 · Ctrl+V / ⌘V 粘贴</span> : null}
+      {canEdit ? <span className="truncate text-[11px] text-muted">拖入或粘贴图片 · Shift 多选 · 空格拖动画布</span> : null}
       <ZoomControls />
     </div>
     </div>

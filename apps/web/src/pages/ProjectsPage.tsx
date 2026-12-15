@@ -6,6 +6,7 @@ import type { ProjectSummary } from '@aiw/contracts';
 import { api } from '../lib/api';
 import { flushAllDrafts, useCanvasStore } from '../state/canvas';
 import type { DraftState } from '../state/types';
+import { ModelSettings } from '../components/ModelSettings';
 import { FlushFailureDialog } from '../components/FlushFailure';
 import { useSession } from '../state/session';
 import { Badge, Button, EmptyState, Modal, Spinner, TextInput, useToast } from '../components/ui';
@@ -97,6 +98,7 @@ export function ProjectsPage() {
         <span className="text-[14px] font-semibold text-ink">AI 图像工作台</span>
         <span className="text-[12px] text-muted">工作台</span>
         <div className="ml-auto flex items-center gap-2">
+          <ModelSettings />
           {session.user?.platformRole === 'admin' ? (
             <Button size="sm" variant="ghost" onClick={() => navigate('/admin')}>
               管理后台

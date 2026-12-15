@@ -104,7 +104,9 @@ Windows PowerShell 下用 `pnpm.cmd`，其他平台用 `pnpm`。下文统一写�
    corepack pnpm dev
    ```
 
-6. 打开 [本地工作台](http://localhost:5173)，选择「模拟登录」，新建项目后可粘贴图片或创建生图节点。接入真实供应商时，在管理后台配置渠道并发布模型，见 [管理员手册](docs/admin-manual.md)。
+6. 打开 [本地工作台](http://localhost:5173)，选择「模拟登录」，新建项目后可粘贴图片或创建生图节点。点「模型与 API」可直接添加并启用真实模型，也可在管理后台配置更细的能力和限额，见 [管理员手册](docs/admin-manual.md)。
+
+   使用 AiHubMix 时，选择「AiHubMix · Nano Banana 3」，粘贴密钥后点「添加并启用」。新建生图节点优先使用这个模型，手动指定的浏览器默认值优先级更高。已有节点保持原来的模型。升级旧安装时需执行 `pnpm migrate`，并将 `aihubmix.com` 加入 API 与 Worker 的 `PROVIDER_ALLOWED_HOSTS` 后重启。
 
 接入 MiniMax 时，渠道协议选「MiniMax H3 图像」，地址填 `https://api.minimax.cn/v1`，通过渠道的密钥表单保存 API Key。以 `MiniMax-H3-Image` 为模型 ID 发布后，就能在生图节点选择它。文生图和参考图编辑分别使用 MiniMax 的对应接口。[MiniMax 文生图](https://platform.minimax.cn/docs/api-reference/image-generation-h3-generations) · [MiniMax 图片编辑](https://platform.minimax.cn/docs/api-reference/image-generation-h3-edits)
 

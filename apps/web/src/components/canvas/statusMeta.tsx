@@ -33,7 +33,7 @@ export function statusMeta(status: NodeStatus | undefined): StatusMeta {
     case 'upstreamUpdated':
       return { label: '上游已更新', icon: ArrowUpCircle, tone: 'warn', hint: '直接来源产生了新版本' };
     case 'upstreamChainIncomplete':
-      return { label: '上游链未完成', icon: GitBranch, tone: 'warn', hint: '依赖的上游尚未按最新输入生成' };
+      return { label: '使用当前图', icon: GitBranch, tone: 'warn', hint: '依赖的上游尚未按最新输入生成' };
     case 'paramsChanged':
       return { label: '参数已改', icon: ListOrdered, tone: 'warn', hint: '参数草稿与当前产物不一致' };
     default:

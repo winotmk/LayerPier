@@ -57,6 +57,7 @@ interface RequestOptions {
   signal?: AbortSignal;
   /** 表单上传时直接给 FormData，避免手工设置 Content-Type。 */
   form?: FormData;
+  page?: boolean;
 }
 
 async function request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
@@ -110,12 +111,15 @@ async function request<T>(method: string, path: string, options: RequestOptions 
 
   const envelope = parsed as { data?: T; traceId?: string } | null;
   if (envelope && typeof envelope === 'object' && 'data' in envelope) {
+    if (options.page) return parsed as T;
     return envelope.data as T;
   }
   return parsed as T;
 }
 
 export const api = {
+  page: <T>(path: string, query: Query, signal?: AbortSignal) =>
+    request<{ data: T[]; nextCursor: string | null }>('GET', path, { query, page: true, signal }),
   get: <T>(path: string, query?: Query, signal?: AbortSignal) => request<T>('GET', path, { query, signal }),
   post: <T>(path: string, body?: unknown, query?: Query) => request<T>('POST', path, { body, query }),
   patch: <T>(path: string, body?: unknown, query?: Query) => request<T>('PATCH', path, { body, query }),

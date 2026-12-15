@@ -45,6 +45,34 @@ describe('M5 管理后台', () => {
   let channelId = '';
   let modelId = '';
 
+  it('测试用户从前端一次配置并发布模型，轮换密钥保留修订，地址更换必须重新输入密钥', async () => {
+    if (!t) return;
+    const app = t.app;
+    const url = '/api/v1/settings/models';
+    const read = () => app.inject({ method: 'GET', url, headers: authHeaders(member) });
+    const save = (payload: Record<string, unknown>) => app.inject({ method: 'PUT', url, payload, headers: authHeaders(member) });
+    const form = {
+      id: crypto.randomUUID(), protocol: 'openai-images', externalId: 'test-image',
+      alias: '测试模型', baseUrl: 'https://localhost/v1'
+    };
+    expect((await save(form)).statusCode).toBe(422);
+    const created = await save({ ...form, secret: 'studio-first-secret' });
+    expect(created.statusCode).toBe(200);
+    const settings = await read();
+    expect(settings.body).not.toContain('studio-first-secret');
+    const model = settings.json().data.models.find((item: { id: string }) => item.id === form.id);
+    expect(model).toMatchObject({ alias: form.alias, secretConfigured: true, capabilities: { imageToImage: true } });
+    const edit = { ...form, channelRevision: model.channelRevision, revisionId: model.revisionId };
+    expect((await save({ ...edit, secret: 'studio-second-secret' })).statusCode).toBe(200);
+    expect((await save({ ...edit, baseUrl: 'https://localhost/v2' })).statusCode).toBe(422);
+    const updated = await read();
+    expect(updated.body).not.toContain('studio-second-secret');
+    expect(updated.json().data.models.find((item: { id: string }) => item.id === form.id))
+      .toMatchObject({ revisionId: model.revisionId, baseUrl: form.baseUrl, secretConfigured: true });
+    expect((await save({ ...edit, externalId: 'test-image-next' })).statusCode).toBe(200);
+    expect((await save(edit)).statusCode).toBe(409);
+  });
+
   it('普通成员不能访问管理后台', async () => {
     if (!t) return;
     const res = await t.app.inject({ method: 'GET', url: '/api/v1/admin/channels', headers: authHeaders(member) });

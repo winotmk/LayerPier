@@ -4,6 +4,7 @@ import { LocalStorage, applyFit, extForFormat, planFit, processImage, readImageS
 import { ProviderError, createAdapterRegistry, getAdapter, type ChannelConfig, type GenerateResult, type ImageAdapter } from '@aiw/providers';
 import { computeInputSignature } from '@aiw/domain';
 import { loadConfig } from '../../server/src/config.js';
+import { loadVersion, mapNode } from '../../server/src/services/mappers.js';
 import { decryptSecret } from '../../server/src/crypto.js';
 
 const cfg = loadConfig();
@@ -210,6 +211,7 @@ async function commitResults(jobId: string, attempt: number, reportedAmount: str
     }
     const snapshot = job.snapshot;
     const staged: any[] = job.staged_results ?? [];
+    await client.query('select id from projects where id = $1 for update', [job.project_id]);
     const nodeRes = await client.query<any>('select * from nodes where id = $1 for update', [job.node_id]);
     const node = nodeRes.rows[0];
 
@@ -291,7 +293,7 @@ async function commitResults(jobId: string, attempt: number, reportedAmount: str
           [versionId, Number(input.position), input.version_id, snapshot.inputModes?.[Number(input.position)] ?? 'follow']
         );
       }
-      changes.push({ op: 'version.created', versionId, nodeId: job.node_id, number });
+      changes.push({ op: 'version.created', versionId, nodeId: job.node_id, number, version: await loadVersion(client, versionId) });
     }
 
     if (node) {
@@ -303,6 +305,11 @@ async function commitResults(jobId: string, attempt: number, reportedAmount: str
           where id = $1`,
         [job.node_id, nextNumber, canSwitch && firstVersionId !== null, firstVersionId]
       );
+    }
+
+    if (node && !node.deleted_at) {
+      const updated = await client.query('select * from nodes where id = $1', [job.node_id]);
+      changes.push({ op: 'node.upsert', node: mapNode(updated.rows[0]) });
     }
 
     const requested = Number(job.requested_count);

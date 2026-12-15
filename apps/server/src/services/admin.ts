@@ -11,6 +11,7 @@ import { parse, type AuthContext } from '../http.js';
 import { MODEL_SELECT, type ModelRow } from './catalog.js';
 import { revokeAllUserSessions } from '../auth/session.js';
 import { mapJob } from './jobs.js';
+import type { Queryable } from './mappers.js';
 
 export function assertAdmin(auth: AuthContext): void {
   if (auth.platformRole !== 'admin') throw err.forbidden('仅平台管理员可访问管理后台');
@@ -155,8 +156,13 @@ export async function patchChannel(ctx: AppContext, auth: AuthContext, id: strin
 export async function setChannelSecret(ctx: AppContext, auth: AuthContext, id: string, raw: unknown): Promise<void> {
   assertAdmin(auth);
   const body = parse(SetSecretSchema, raw);
-  const enc = encryptSecret(body.secret, ctx.cfg.providerMasterKey, ctx.cfg.keyId);
-  const res = await ctx.pool.query(
+  await storeChannelSecret(ctx, ctx.pool, id, body.secret);
+  await writeAudit(ctx, auth.userId, 'channel.secret.rotate', 'channel', id, { keyId: ctx.cfg.keyId });
+}
+
+export async function storeChannelSecret(ctx: AppContext, q: Queryable, id: string, secret: string) {
+  const enc = encryptSecret(secret, ctx.cfg.providerMasterKey, ctx.cfg.keyId);
+  const res = await q.query(
     `insert into secrets (channel_id, key_id, ciphertext, nonce, tag, updated_at)
      values ($1,$2,$3,$4,$5, now())
      on conflict (channel_id) do update set key_id = excluded.key_id, ciphertext = excluded.ciphertext,
@@ -164,10 +170,9 @@ export async function setChannelSecret(ctx: AppContext, auth: AuthContext, id: s
     [id, enc.keyId, enc.ciphertext, enc.nonce, enc.tag]
   );
   if (!res.rowCount) throw err.notFound('渠道不存在');
-  await writeAudit(ctx, auth.userId, 'channel.secret.rotate', 'channel', id, { keyId: enc.keyId });
 }
 
-async function loadChannelConfigForCheck(ctx: AppContext, channelId: string) {
+export async function loadChannelConfigForCheck(ctx: AppContext, channelId: string) {
   const res = await ctx.pool.query<any>(
     `select c.id, c.name, cr.protocol, cr.base_url, cr.limits, s.ciphertext, s.nonce, s.tag, s.key_id
        from channels c

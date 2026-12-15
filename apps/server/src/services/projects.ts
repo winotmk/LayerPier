@@ -115,7 +115,7 @@ export async function patchProject(
   let headSeq = Number(project.head_seq);
 
   if (patch.coverVersionId !== undefined && patch.coverVersionId !== null) {
-    const v = await ctx.pool.query('select id from versions where id = $1 and project_id = $2', [patch.coverVersionId, projectId]);
+    const v = await ctx.pool.query('select id from versions where id = $1 and project_id = $2 and deleted_at is null', [patch.coverVersionId, projectId]);
     if (!v.rows[0]) throw err.unprocessable('封面必须选择本项目的版本');
   }
 

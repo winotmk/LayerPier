@@ -29,7 +29,7 @@ interface ProjectEvent {
 | kind | 触发命令 / 场景 | 载荷要点 |
 | --- | --- | --- |
 | `node.created` | `node.create`、`node.createWithInputs` | `changes`: `node.upsert` + 每个输入边的 `edge.upsert` |
-| `node.patched` | `node.patch`、`node.restoreConfig` | `changes`: `node.upsert`（恢复配置时还含 `edge.upsert`） |
+| `node.patched` | `node.edit`、`node.patch`、`node.restoreConfig` | `changes`: `node.upsert`（恢复配置时还含 `edge.upsert`） |
 | `node.moved` | `node.moveMany` | `changes`: 每个节点一条 `node.moved` |
 | `node.deleted` | `node.delete` | `changes`: `node.delete` + 相邻边的 `edge.delete` + 受影响目标节点的位置压缩 |
 | `node.restored` | `node.restore` | `changes`: `node.upsert` |
@@ -38,7 +38,8 @@ interface ProjectEvent {
 | `edge.reordered` | `edge.reorder` | `changes`: 全部输入边的 `edge.upsert` |
 | `edge.modeChanged` | `edge.setMode` | `changes`: `edge.upsert` + 目标节点 `node.upsert` |
 | `version.created` | `asset.attach`（上传绑定为新版本）、Worker 落库 | `changes`: `version.created` + `node.upsert` |
-| `version.selected` | `version.select` | `changes`: `version.selected` + `node.upsert` |
+| `version.selected` | `version.select` | `version.selected` + `node.upsert` |
+| `version.deleted` | `version.delete` | `version.deleted`，删除当前版本时还含切换输出的变更 |
 | `job.updated` | 任务入队 / 取消 / Worker 结算 | `{ jobId, status, nodeId }`；Worker 结算还含 `changes` 与 `basedOnOldConfig` |
 | `project.renamed` | `project.rename`、项目改名（PATCH） | `{ title }` |
 | `project.metaChanged` | 项目归档 / 取消归档（PATCH） | `{ archived }` |
@@ -56,7 +57,8 @@ interface ProjectEvent {
 | `edge.upsert` | `{ edge: EdgeDTO }` | 按 ID 覆盖连线 |
 | `edge.delete` | `{ id }` | 删除连线 |
 | `version.created` | `{ version: VersionDTO }` 或 `{ versionId, nodeId, number }` | 追加版本并刷新节点指针 |
-| `version.selected` | `{ nodeId, versionId }` | 切换当前版本 |
+| `version.selected` | `{ nodeId, versionId, version }` | 切换输出，清空时版本 ID 与版本对象均为 null |
+| `version.deleted` | `{ nodeId, versionId }` | 从可选版本中移除 |
 | `project.renamed` | `{ title }` | 更新项目名 |
 
 ### 1.4 序号（seq）

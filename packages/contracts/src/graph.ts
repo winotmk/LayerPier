@@ -81,6 +81,7 @@ export const CommandTypeSchema = z.enum([
   'node.create',
   'node.createWithInputs',
   'node.patch',
+  'node.edit',
   'node.moveMany',
   'node.delete',
   'node.restore',
@@ -91,6 +92,7 @@ export const CommandTypeSchema = z.enum([
   'edge.setMode',
   'edge.remove',
   'version.select',
+  'version.delete',
   'project.rename'
 ]);
 export type CommandType = z.infer<typeof CommandTypeSchema>;
@@ -104,6 +106,15 @@ const NewNodeFields = {
   params: z.record(z.unknown()).optional(),
   modelId: z.string().uuid().nullable().optional()
 };
+
+/** 仅提交用户改动的字段。参数值为 null 时恢复默认值。 */
+export const NodeEditSchema = z.object({
+  nodeId: z.string().uuid(),
+  name: z.string().trim().min(1).max(120).optional(),
+  modelId: z.string().uuid().nullable().optional(),
+  params: z.record(z.union([z.string(), z.number(), z.boolean(), z.null()])).optional()
+}).strict();
+export type NodeEdit = z.infer<typeof NodeEditSchema>;
 
 export const CommandPayloadSchemas = {
   'node.create': z
@@ -138,6 +149,7 @@ export const CommandPayloadSchemas = {
       modelId: z.string().uuid().nullable().optional()
     })
     .strict(),
+  'node.edit': z.object({ edits: z.array(NodeEditSchema).min(1).max(300) }).strict(),
   'node.moveMany': z
     .object({
       moves: z.array(z.object({ nodeId: z.string().uuid(), x: z.number(), y: z.number() }).strict()).min(1).max(300)
@@ -169,6 +181,7 @@ export const CommandPayloadSchemas = {
     .strict(),
   'edge.remove': z.object({ edgeId: z.string().uuid() }).strict(),
   'version.select': z.object({ nodeId: z.string().uuid(), versionId: z.string().uuid() }).strict(),
+  'version.delete': z.object({ nodeId: z.string().uuid(), versionId: z.string().uuid() }).strict(),
   'project.rename': z.object({ title: z.string().trim().min(1).max(120) }).strict()
 } as const;
 
@@ -209,6 +222,7 @@ export const EventKindSchema = z.enum([
   'edge.modeChanged',
   'version.created',
   'version.selected',
+  'version.deleted',
   'job.updated',
   'project.renamed',
   'member.changed',

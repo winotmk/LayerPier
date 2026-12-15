@@ -62,7 +62,7 @@ export function mapJob(r: any): JobDTO {
 
 const JOB_SELECT = `
   select j.*, u.display_name as user_name,
-         coalesce((select array_agg(v.id order by v.output_index) from versions v where v.job_id = j.id), '{}') as result_version_ids,
+         coalesce((select array_agg(v.id order by v.output_index) from versions v where v.job_id = j.id and v.deleted_at is null), '{}') as result_version_ids,
          coalesce((select count(*) from versions v where v.job_id = j.id), 0) as settled_images
     from jobs j join users u on u.id = j.user_id
 `;
@@ -98,13 +98,16 @@ export async function createJob(
   const client = await ctx.pool.connect();
   try {
     await client.query('begin');
+    // 与画布命令、结果入库统一按项目 → 节点的顺序加锁。
+    const projRes = await client.query<any>(
+      'select * from projects where id = (select project_id from nodes where id = $1) for update', [nodeId]
+    );
     const nodeRes = await client.query<any>('select * from nodes where id = $1 for update', [nodeId]);
     const node = nodeRes.rows[0];
     if (!node || node.deleted_at) throw err.notFound('节点不存在或已删除');
     if (node.type !== 'generate') throw err.unprocessable('只有生图节点可以运行');
     const projectId = node.project_id as string;
 
-    const projRes = await client.query<any>('select * from projects where id = $1 for update', [projectId]);
     const project = projRes.rows[0];
     if (!project || project.deleted_at) throw err.notFound('项目不存在或不可见');
     const memberRes = await client.query<{ role: string }>('select role from project_members where project_id = $1 and user_id = $2', [projectId, auth.userId]);
@@ -130,7 +133,9 @@ export async function createJob(
     const { statuses } = await computeProjectStatuses(client, projectId);
     const status = statuses.get(nodeId);
     if (!status) throw err.unprocessable('无法计算节点状态');
-    if (['invalidConfig', 'missingInput', 'upstreamChainIncomplete'].includes(status.kind)) {
+    // 画布显式提交了所见版本时，允许使用已有的上游成图，下面仍逐个核对版本。
+    if (status.kind === 'invalidConfig' || status.kind === 'missingInput' ||
+        (status.kind === 'upstreamChainIncomplete' && !body.expectedInputVersionIds)) {
       throw err.conflict('上游或配置尚未就绪，不能生成', {
         details: {
           kind: status.kind,

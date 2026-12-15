@@ -97,7 +97,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     keyId: env.KEY_ID ?? 'primary',
     dataRoot: env.DATA_ROOT ?? './data',
     backupRoot: env.BACKUP_ROOT ?? './backups',
-    providerAllowedHosts: (env.PROVIDER_ALLOWED_HOSTS ?? '')
+    providerAllowedHosts: (env.PROVIDER_ALLOWED_HOSTS ?? 'api.openai.com,generativelanguage.googleapis.com,api.minimax.cn,aihubmix.com')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean),

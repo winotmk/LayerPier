@@ -1,4 +1,5 @@
-import type { EdgeDTO, NodeDTO, VersionDTO } from '@aiw/contracts';
+import { mergeParams } from '@aiw/domain';
+import type { EdgeDTO, NodeDTO, NodeEdit, VersionDTO } from '@aiw/contracts';
 import type { PendingCommand } from './types';
 
 export interface GraphState {
@@ -37,6 +38,12 @@ export function applyChanges(state: GraphState, changes: Change[]): GraphState {
     const idx = edges.findIndex((e) => e.id === edge.id);
     if (idx >= 0) edges[idx] = edge;
     else edges.push(edge);
+  };
+
+  const upsertVersion = (version: VersionDTO) => {
+    const idx = versions.findIndex((v) => v.id === version.id);
+    if (idx >= 0) versions[idx] = version;
+    else versions.push(version);
   };
 
   for (const change of changes) {
@@ -81,16 +88,18 @@ export function applyChanges(state: GraphState, changes: Change[]): GraphState {
       }
       case 'version.created': {
         const version = change.version as VersionDTO;
-        if (version) {
-          const idx = versions.findIndex((v) => v.id === version.id);
-          if (idx >= 0) versions[idx] = version;
-          else versions.push(version);
-        }
+        if (version) upsertVersion(version);
+        break;
+      }
+      case 'version.deleted': {
+        const idx = versions.findIndex((v) => v.id === change.versionId);
+        if (idx >= 0) versions.splice(idx, 1);
         break;
       }
       case 'version.selected': {
+        if (change.version) upsertVersion(change.version as VersionDTO);
         const nodeId = change.nodeId as string;
-        const versionId = change.versionId as string;
+        const versionId = change.versionId as string | null;
         const idx = nodes.findIndex((n) => n.id === nodeId);
         if (idx >= 0) nodes[idx] = { ...nodes[idx]!, currentVersionId: versionId };
         break;
@@ -105,6 +114,15 @@ export function applyChanges(state: GraphState, changes: Change[]): GraphState {
   }
 
   return { nodes, edges, versions, title };
+}
+
+export function editedNode(node: NodeDTO, edit: Omit<NodeEdit, 'nodeId'>): NodeDTO {
+  return {
+    ...node,
+    name: edit.name ?? node.name,
+    modelId: edit.modelId === undefined ? node.modelId : edit.modelId,
+    params: mergeParams(node.params, edit.params)
+  };
 }
 
 function cloneNode<T extends object>(node: T, patch: Partial<T>): T {
@@ -154,29 +172,28 @@ export function applyOverlay(state: GraphState, pending: PendingCommand[]): Grap
       case 'node.createWithInputs': {
         const node = payload.node as Record<string, any>;
         const id = String(node.id);
-        if (!nodes.some((n) => n.id === id)) {
-          nodes = [
-            ...nodes,
-            {
-              id,
-              projectId: String(node.projectId ?? ''),
-              type: node.type,
-              name: node.name ?? '生图',
-              x: Number(node.x),
-              y: Number(node.y),
-              params: node.params ?? {},
-              modelId: node.modelId ?? null,
-              currentVersionId: null,
-              contentRev: 0,
-              layoutRev: 0,
-              outputRev: 0,
-              nextVersion: 1,
-              deletedAt: null,
-              createdAt: nowIso(),
-              updatedAt: nowIso()
-            }
-          ];
-        }
+        if (nodes.some((node) => node.id === id)) break;
+        nodes = [
+          ...nodes,
+          {
+            id,
+            projectId: String(node.projectId ?? ''),
+            type: node.type,
+            name: node.name ?? '生图',
+            x: Number(node.x),
+            y: Number(node.y),
+            params: node.params ?? {},
+            modelId: node.modelId ?? null,
+            currentVersionId: null,
+            contentRev: 0,
+            layoutRev: 0,
+            outputRev: 0,
+            nextVersion: 1,
+            deletedAt: null,
+            createdAt: nowIso(),
+            updatedAt: nowIso()
+          }
+        ];
         const inputs = (payload.inputs as Array<Record<string, any>>) ?? [];
         inputs.forEach((input, index) => {
           const edgeId = `pending-${cmd.opId}-${index}`;
@@ -195,6 +212,14 @@ export function applyOverlay(state: GraphState, pending: PendingCommand[]): Grap
               deletedAt: null
             }
           ];
+        });
+        break;
+      }
+      case 'node.edit': {
+        const edits = new Map((payload.edits as NodeEdit[]).map((edit) => [edit.nodeId, edit]));
+        nodes = nodes.map((node) => {
+          const edit = edits.get(node.id);
+          return edit ? editedNode(node, edit) : node;
         });
         break;
       }
@@ -240,7 +265,7 @@ export function applyOverlay(state: GraphState, pending: PendingCommand[]): Grap
             projectId: String(payload.projectId ?? ''),
             sourceId: String(payload.sourceId),
             targetId: String(payload.targetId),
-            position: Number(payload.position ?? 0),
+            position: Number(payload.position ?? edges.filter((e) => e.targetId === payload.targetId && !e.deletedAt).length),
             mode: payload.mode ?? 'follow',
             pinnedVersionId: payload.pinnedVersionId ?? null,
             rev: 0,
@@ -276,6 +301,9 @@ export function applyOverlay(state: GraphState, pending: PendingCommand[]): Grap
       }
       case 'version.select': {
         const nodeId = String(payload.nodeId);
+        if (cmd.localVersion && !versions.some((version) => version.id === cmd.localVersion!.id)) {
+          versions = [...versions, cmd.localVersion];
+        }
         nodes = nodes.map((n) => (n.id === nodeId ? cloneNode(n, { currentVersionId: String(payload.versionId) }) : n));
         break;
       }

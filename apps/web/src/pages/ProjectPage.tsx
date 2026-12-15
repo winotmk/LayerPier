@@ -16,6 +16,7 @@ import { ProjectSidebar } from '../components/ProjectSidebar';
 import { CanvasProvider, CanvasView, type NodePickerPosition } from '../components/canvas/CanvasView';
 import type { EdgeStyle } from '../components/canvas/edges';
 import { WorkbenchProvider, type WorkbenchActions } from '../components/canvas/context';
+import { NodeEditor } from '../components/NodeEditor';
 import { ParamPanel } from '../components/ParamPanel';
 import { RightDrawer, type DrawerTab } from '../components/RightDrawer';
 import { ConflictDialog } from '../components/ConflictDialog';
@@ -32,9 +33,16 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
   const queryClient = useQueryClient();
   const { fitView } = useReactFlow();
 
+  const [historyId, setHistoryId] = useState<string | null>(null);
   const [drawerTab, setDrawerTab] = useState<DrawerTab | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{ ids: string[]; affected: string[] } | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.innerWidth < 900);
+  useEffect(() => {
+    const compact = window.matchMedia('(max-width: 899px)');
+    const updateSidebar = () => setSidebarCollapsed(compact.matches);
+    compact.addEventListener('change', updateSidebar);
+    return () => compact.removeEventListener('change', updateSidebar);
+  }, []);
   const [edgeStyle, setEdgeStyle] = useState<EdgeStyle>(() => {
     try {
       return localStorage.getItem(EDGE_STYLE_KEY) === 'curve' ? 'curve' : 'step';
@@ -50,9 +58,12 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
   const archived = useCanvasStore((s) => s.archived);
   const loaded = useCanvasStore((s) => s.loaded && s.projectId === projectId);
   const selection = useCanvasStore((s) => s.selection);
-  const selectedNode = useCanvasStore((s) => s.selection.length === 1
-    ? s.display.nodes.find((n) => n.id === s.selection[0] && !n.deletedAt)
-    : undefined);
+  const displayNodes = useCanvasStore((s) => s.display.nodes);
+  const selectedNodes = useMemo(() => displayNodes.filter((n) => selection.includes(n.id) && !n.deletedAt), [displayNodes, selection]);
+  const selectedNode = selectedNodes.length === 1 ? selectedNodes[0] : undefined;
+  useEffect(() => {
+    if (historyId && historyId !== selectedNode?.id) setHistoryId(null);
+  }, [historyId, selectedNode?.id]);
   const conflict = useCanvasStore((s) => s.conflict);
   const jobs = useCanvasStore((s) => s.jobs);
   const saveState = useCanvasStore((s) => s.saveState);
@@ -127,7 +138,7 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
         const currentNode = fresh.nodes.find((n) => n.id === nodeId && !n.deletedAt);
         if (!currentNode) return;
         const status = fresh.statuses[nodeId];
-        if (status && ['invalidConfig', 'missingInput', 'upstreamChainIncomplete'].includes(status.kind)) {
+        if (status && ['invalidConfig', 'missingInput'].includes(status.kind)) {
           toast.push(status.reasons[0]?.message ?? '当前配置不可运行', 'warn');
           return;
         }
@@ -204,7 +215,7 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
       runNode: (id) => void runNode(id),
       openHistory: (id) => {
         store.getState().setSelection([id]);
-        setDrawerTab('history');
+        setHistoryId(id);
       },
       deleteNode: (id) => requestDelete([id]),
       deleteNodes: (ids) => requestDelete(ids),
@@ -263,7 +274,7 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
             currentProjectId={projectId}
           />
 
-          <main className="flex min-w-0 flex-1 flex-col">
+          <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
             <div className="min-h-0 flex-1">
               <CanvasView
                 projectId={projectId}
@@ -274,20 +285,26 @@ function ProjectWorkbench({ projectId }: { projectId: string }) {
                 onNodePickerChange={setNodePicker}
               />
             </div>
-            {selectedNode && selectedNode.type === 'generate' && !archived ? (
-              <ParamPanel
-                key={selectedNode.id}
-                nodeId={selectedNode.id}
-                canEdit={canEdit}
-                canRun={canChangeGraph}
-                submitting={submittingNodes.has(selectedNode.id)}
-                models={models}
-                catalogPending={catalog.isPending}
-                catalogError={catalog.isError}
-                onRetryCatalog={() => void catalog.refetch()}
-                onRun={(id) => void runNode(id)}
-              />
-            ) : null}
+            {selectedNodes.length > 0 && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-9 top-0 z-20">
+                <NodeEditor nodes={selectedNodes} models={models} editable={canChangeGraph}
+                  showHistory={Boolean(historyId && historyId === selectedNode?.id)}
+                  onHistoryChange={(show) => setHistoryId(show ? selectedNode?.id ?? null : null)}>
+                  {selectedNode?.type === 'generate' && <ParamPanel
+                    key={selectedNode.id}
+                    nodeId={selectedNode.id}
+                    canEdit={canEdit}
+                    canRun={canChangeGraph}
+                    submitting={submittingNodes.has(selectedNode.id)}
+                    models={models}
+                    catalogPending={catalog.isPending}
+                    catalogError={catalog.isError}
+                    onRetryCatalog={() => void catalog.refetch()}
+                    onRun={(id) => void runNode(id)}
+                  />}
+                </NodeEditor>
+              </div>
+            )}
           </main>
 
           <RightDrawer

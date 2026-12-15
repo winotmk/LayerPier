@@ -1,12 +1,13 @@
 import {
-  AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ImageIcon, Link2, Loader2, Pin, Plus, Sparkles, X
+  AlertTriangle, ChevronLeft, ChevronRight, ImageIcon, Link2, Loader2, Pin, Plus, Sparkles, X
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ACTIVE_JOB_STATUSES, MAX_REFERENCE_IMAGES_PER_NODE, type CatalogModel, type EdgeDTO, type GenerateParams } from '@aiw/contracts';
+import { ACTIVE_JOB_STATUSES, type CatalogModel, type EdgeDTO, type GenerateParams } from '@aiw/contracts';
 import { getReferenceImageLimit, incompatibleFields } from '@aiw/domain';
 import { useCanvasStore } from '../state/canvas';
 import { formatAmount } from '../lib/format';
-import { uuid } from '../lib/ids';
+import { modelEdit } from '../lib/model';
+import { VersionStrip } from './VersionStrip';
 import { Badge, Button, Field, Modal, Select, TextArea, TextInput, useToast } from './ui';
 import { useLocalDraft } from '../hooks/useLocalDraft';
 
@@ -29,7 +30,6 @@ export function ParamPanel({
   nodeId, canEdit, canRun, submitting, models, catalogPending, catalogError, onRetryCatalog, onRun
 }: ParamPanelProps) {
   const toast = useToast();
-  const [collapsed, setCollapsed] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [modelIssues, setModelIssues] = useState<{ model: CatalogModel; issues: Array<{ field: string; message: string }> } | null>(null);
   const [orderHint, setOrderHint] = useState(false);
@@ -44,6 +44,7 @@ export function ParamPanel({
   const count = params.count ?? 1;
   const inputs = useMemo(() => edges.filter((edge) => edge.targetId === nodeId && !edge.deletedAt)
     .sort((a, b) => a.position - b.position), [edges, nodeId]);
+  const maxReferences = getReferenceImageLimit({}, caps);
   const referenceLimit = getReferenceImageLimit(params, caps);
   const canAddReference = canRun && inputs.length < referenceLimit;
   const orderKey = inputs.map((edge) => edge.id).join(',');
@@ -75,7 +76,8 @@ export function ParamPanel({
   const updateParams = (patch: Partial<GenerateParams>) => {
     const current = store.getState().display.nodes.find((item) => item.id === nodeId);
     if (!current || !canEdit) return;
-    store.getState().setDraft(nodeId, { params: { ...current.params, ...patch } });
+    const params = Object.fromEntries(Object.entries(patch).map(([key, value]) => [key, value ?? null]));
+    store.getState().setDraft(nodeId, { params });
     scheduleSave();
   };
 
@@ -98,25 +100,18 @@ export function ParamPanel({
   const fixModel = () => {
     if (!modelIssues) return;
     const next = modelIssues.model;
-    const fixed = { ...params };
-    const capabilities = next.capabilities;
-    if (fixed.size && !capabilities.sizes.some((size) => size.id === fixed.size)) delete fixed.size;
-    if (fixed.quality && !capabilities.quality.some((quality) => quality.id === fixed.quality)) delete fixed.quality;
-    if ((fixed.count ?? 1) > capabilities.maxOutputs) fixed.count = capabilities.maxOutputs;
-    if (!capabilities.supportsNegativePrompt) delete fixed.negativePrompt;
-    if (!capabilities.supportsSeed) delete fixed.seed;
-    if (!capabilities.supportsTransparentBackground) delete fixed.transparent;
-    if (incompatibleFields(fixed, capabilities, inputs.length).length) {
+    const { changes, issues } = modelEdit(params, next, inputs.length);
+    if (issues.some((issue) => issue.field === 'inputs')) {
       toast.push('请先调整参考图，再切换模型', 'warn');
       return;
     }
-    store.getState().setDraft(nodeId, { modelId: next.id, params: fixed });
+    store.getState().setDraft(nodeId, { modelId: next.id, params: changes });
     scheduleSave();
     setModelIssues(null);
   };
 
   const changeReference = async (
-    type: 'edge.reorder' | 'edge.connect' | 'edge.remove' | 'edge.setMode',
+    type: 'edge.reorder' | 'edge.remove' | 'edge.setMode',
     payload: Record<string, unknown>,
     expectedRevs: Record<string, number>
   ) => {
@@ -144,26 +139,21 @@ export function ParamPanel({
     void changeReference('edge.setMode', { edgeId: edge.id, mode, pinnedVersionId: mode === 'pinned' ? versionId : null }, { [edge.id]: edge.rev });
   };
 
-  const pickVersion = async (sourceId: string, versionId: string) => {
+  const pickSource = async (sourceId: string) => {
     if (!canAddReference || !(await flush())) return;
-    const state = store.getState();
-    const current = state.nodes.find((item) => item.id === nodeId);
-    if (!current) return;
-    const position = Math.max(-1, ...state.edges.filter((edge) => edge.targetId === nodeId && !edge.deletedAt).map((edge) => edge.position)) + 1;
-    const connected = await changeReference('edge.connect', {
-      id: uuid(), sourceId, targetId: nodeId, position, mode: 'pinned', pinnedVersionId: versionId
-    }, { [nodeId]: current.contentRev });
-    if (connected) setPickerOpen(false);
+    const error = await store.getState().connectNodes(sourceId, nodeId);
+    if (error) toast.push(error, 'warn');
+    else setPickerOpen(false);
   };
 
   if (!node) return null;
 
-  const blocked = status && ['invalidConfig', 'missingInput', 'upstreamChainIncomplete'].includes(status.kind);
+  const blocked = status && ['invalidConfig', 'missingInput'].includes(status.kind);
   const runEnabled = canRun && Boolean(model && params.prompt?.trim()) && !blocked && !submitting && !job;
   const estimate = model?.price && model.protocol !== 'mock'
     ? formatAmount(String(Number(model.price.amount) * (model.price.unit === 'image' ? count : 1)), model.price.currency)
     : null;
-  const buttonLabel = submitting ? '正在提交' : job?.status === 'unknown' ? '结果待核对' : job?.status === 'queued' ? '排队中' : job ? '生成中' : '生成';
+  const buttonLabel = submitting ? '正在提交' : job?.status === 'unknown' ? '结果待核对' : job?.status === 'queued' ? '排队中' : job ? '生成中' : node.currentVersionId ? '重新生成' : '生成';
   const choices = nodes.filter((item) => item.id !== nodeId && !item.deletedAt && item.currentVersionId &&
     !inputs.some((edge) => edge.sourceId === item.id));
   const advanced = caps && (caps.quality.length > 0 || caps.supportsNegativePrompt || caps.supportsSeed || caps.supportsTransparentBackground);
@@ -171,57 +161,42 @@ export function ParamPanel({
   return (
     <section
       aria-label="生图参数"
-      className="relative z-10 mx-auto mb-3 w-[calc(100%_-_1.5rem)] max-w-4xl shrink-0 rounded-xl border border-line-2 bg-panel shadow-2xl"
+      className="scroll-thin h-full overflow-y-auto px-3 pb-3 pt-2 sm:px-4"
       onKeyDown={(event) => {
         if (event.key !== 'Enter' || (!event.ctrlKey && !event.metaKey) || event.nativeEvent.isComposing || event.defaultPrevented) return;
         event.preventDefault();
         if (runEnabled) onRun(nodeId);
       }}
     >
-      <div className="flex items-center gap-2 border-b border-line px-3 py-2 sm:px-4">
-        <Sparkles size={15} className="shrink-0 text-accent" />
-        <h2 className="shrink-0 text-[13px] font-semibold text-ink">生图</h2>
-        {node.name !== '生图' ? <span className="truncate text-[12px] text-muted">{node.name}</span> : null}
-        {status && status.kind !== 'ok' && status.kind !== 'needsGenerate' && models.length > 0 ? (
-          <Badge tone={blocked ? 'warn' : 'neutral'} className="min-w-0"><span className="truncate">{status.reasons[0]?.message}</span></Badge>
-        ) : null}
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-label={collapsed ? '展开参数' : '收起参数'}
-          aria-expanded={!collapsed}
-          className="ml-auto"
-          onClick={() => setCollapsed(!collapsed)}
-        >
-          {collapsed ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-        </Button>
-      </div>
-
-      {collapsed ? null : (
-        <div className="scroll-thin max-h-[43vh] overflow-y-auto px-3 pb-3 pt-2 sm:px-4">
+      {node.nextVersion > 1 && <VersionStrip node={node} editable={canRun} />}
+      {status && status.kind !== 'ok' && status.kind !== 'needsGenerate' && models.length > 0 && (
+        <p className={`mb-1.5 text-[11px] ${blocked ? 'text-warn' : 'text-muted'}`}>
+          {status.kind === 'upstreamChainIncomplete' ? '将使用上游当前选中的图片' : status.reasons[0]?.message}
+        </p>
+      )}
+        <div>
           <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="text-[12px] font-medium text-muted">参考图 {inputs.length}/{referenceLimit}</span>
             <Button size="sm" variant="ghost" disabled={!canAddReference} onClick={() => setPickerOpen(true)}>
               <Plus size={13} /> 从项目选图
             </Button>
-            <label className="ml-auto flex items-center gap-1.5 text-[11px] text-muted">
+            {maxReferences > 0 && <label className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] text-muted">
               上限
               <Select
                 aria-label="参考图上限"
                 className="h-7 w-auto min-w-14 py-0 text-[12px]"
-                value={params.referenceLimit ?? MAX_REFERENCE_IMAGES_PER_NODE}
-                disabled={!canRun || inputs.length > MAX_REFERENCE_IMAGES_PER_NODE}
-                title={caps && caps.maxReferenceImages < (params.referenceLimit ?? MAX_REFERENCE_IMAGES_PER_NODE) ? '实际输入数同时受模型限制' : undefined}
+                value={referenceLimit}
+                disabled={!canRun || inputs.length > maxReferences}
                 onChange={(event) => {
                   updateParams({ referenceLimit: Number(event.target.value) });
                   void flush();
                 }}
               >
-                {Array.from({ length: MAX_REFERENCE_IMAGES_PER_NODE }, (_, index) => index + 1).map((limit) => (
+                {Array.from({ length: maxReferences }, (_, index) => index + 1).map((limit) => (
                   <option key={limit} value={limit} disabled={limit < inputs.length}>{limit} 张</option>
                 ))}
               </Select>
-            </label>
+            </label>}
             {orderHint ? <Badge tone="warn">参考图顺序已改变，请核对提示词中的编号</Badge> : null}
           </div>
           {inputs.length ? (
@@ -259,8 +234,8 @@ export function ParamPanel({
             onBlur={() => void flush()}
           />
 
-          <div className="mt-2.5 flex flex-wrap items-end gap-2">
-            <Field label="模型" className="min-w-40 flex-1">
+          <div className="sticky bottom-0 z-10 mt-2.5 flex flex-wrap items-end gap-2 bg-panel py-1">
+            <Field label="模型" className="min-w-40 flex-[1.25]">
               <Select aria-label="模型" value={model?.id ?? ''} disabled={!canEdit || !models.length} onChange={(event) => {
                 const next = models.find((item) => item.id === event.target.value);
                 if (next) applyModel(next);
@@ -289,7 +264,7 @@ export function ParamPanel({
           </div>
 
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
-            {catalogError ? <Button size="sm" variant="ghost" onClick={onRetryCatalog}>重新读取模型</Button> : !catalogPending && !models.length ? <span className="text-warn">请管理员发布生图模型。</span> : (
+            {catalogError ? <Button size="sm" variant="ghost" onClick={onRetryCatalog}>重新读取模型</Button> : !catalogPending && !models.length ? <span className="text-warn">在顶部「模型与 API」中添加生图模型。</span> : (
               <span title={model?.dataTransferNote}>{model?.protocol === 'mock' ? '本地模拟模型 · 无真实费用' : estimate ? '预计消耗 ' + estimate : model?.dataTransferNote}</span>
             )}
             <span title="使用键盘运行生图">Ctrl / ⌘ + Enter</span>
@@ -326,7 +301,6 @@ export function ParamPanel({
             </details>
           ) : null}
         </div>
-      )}
 
       <Modal
         open={modelIssues !== null}
@@ -340,13 +314,13 @@ export function ParamPanel({
         </ul>
       </Modal>
 
-      <Modal open={pickerOpen} onOpenChange={setPickerOpen} title="从项目选图" description="参考图将固定在选中的版本。">
+      <Modal open={pickerOpen} onOpenChange={setPickerOpen} title="从项目选图" description="参考图会跟随来源节点的当前输出，可点击链条图标固定版本。">
         <div className="scroll-thin max-h-96 overflow-y-auto">
           {choices.length ? choices.map((item) => {
             const version = versions.find((entry) => entry.id === item.currentVersionId);
             if (!version) return null;
             return (
-              <button type="button" key={item.id} className="mb-1 flex w-full items-center gap-2 rounded-lg border border-line bg-canvas-2 px-2 py-1.5 text-left hover:border-accent-dim" onClick={() => void pickVersion(item.id, version.id)}>
+              <button type="button" key={item.id} className="mb-1 flex w-full items-center gap-2 rounded-lg border border-line bg-canvas-2 px-2 py-1.5 text-left hover:border-accent-dim" onClick={() => void pickSource(item.id)}>
                 <img src={version.thumbUrl} alt="" className="size-9 rounded object-cover" />
                 <span className="min-w-0 flex-1 truncate text-ink">{item.name}</span>
                 <span className="text-[11px] text-muted">v{version.number}</span>

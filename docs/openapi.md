@@ -215,6 +215,9 @@ HTTP 状态：`200`（普通）、`201`（创建：项目 / 渠道 / 模型 / �
 
 | 方法 | 路径 | 权限 | 请求 | 响应 |
 | --- | --- | --- | --- | --- |
+| GET | `/api/v1/settings/models` | 登录 | — | 已发布模型、地址和密钥配置状态，不返回已有密钥 |
+| PUT | `/api/v1/settings/models` | 管理员或模拟登录环境的用户 | `SaveStudioModel` | `{ id }`，原子保存并启用 |
+| POST | `/api/v1/settings/models/:id/check` | 同上 | — | `{ ok, message }`，不提交生图任务 |
 | GET | `/api/v1/catalog` | 登录 | — | `{ revision, models: CatalogModel[] }`，只含已发布、启用且渠道启用的模型 |
 | POST | `/api/v1/nodes/:id/jobs` | 编辑者 / 所有者 | `{ requestId: uuid, expectedContentRev: int≥0, expectedInputVersionIds?: uuid[](≤8), count?: int(1–4) }` | 202 `{ jobId, status: 'queued', deduped, headSeq }` |
 | GET | `/api/v1/projects/:id/jobs` | 成员 | 查询 `?status=` | `JobDTO[]`（最多 100 条，按创建时间倒序） |

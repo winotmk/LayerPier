@@ -1,19 +1,15 @@
-import type { CommandResult, CommandType } from '@aiw/contracts';
+import type { CommandResult, CommandType, NodeEdit } from '@aiw/contracts';
 
 /** 保存状态：正在保存、已保存、离线只读、冲突待处理、保存失败。 */
 export type SaveState = 'idle' | 'saving' | 'saved' | 'offline' | 'conflict' | 'error';
 
-export interface DraftState {
-  name: string;
-  params: Record<string, unknown>;
-  modelId: string | null;
-  /** 草稿开始时的内容修订号，用于检测他人改动。 */
-  baseRev: number;
-}
+/** 仅保存本地改过的字段，远端其他字段可以随时更新。 */
+export type DraftState = Omit<NodeEdit, 'nodeId'>;
 
 export interface UndoEntry {
   opId: string;
   label: string;
+  forward?: { type: CommandType; payload: Record<string, unknown> };
   inverse: {
     type: CommandType;
     payload: Record<string, unknown>;
@@ -31,7 +27,6 @@ export interface PendingCommand {
   payload: Record<string, unknown>;
   baseSeq: number;
   expectedRevs?: Record<string, number>;
-  leaseId?: string;
   label: string;
   createdAt: number;
   inFlight: boolean;

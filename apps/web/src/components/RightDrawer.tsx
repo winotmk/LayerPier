@@ -6,7 +6,6 @@ import {
   Clock,
   Copy,
   Download,
-  History,
   Loader2,
   UserPlus,
   Users,
@@ -20,8 +19,9 @@ import { useSession } from '../state/session';
 import { downloadFileName, extensionOf, formatDateTime, formatRelative } from '../lib/format';
 import { Badge, Button, EmptyState, Modal, Select, Spinner, TextInput, useToast } from './ui';
 import { Lightbox } from './Lightbox';
+import { DeleteVersion, useVersions } from './VersionStrip';
 
-export type DrawerTab = 'history' | 'jobs' | 'members';
+export type DrawerTab = 'jobs' | 'members';
 
 export interface RightDrawerProps {
   projectId: string;
@@ -45,7 +45,7 @@ const JOB_STATUS_META: Record<JobStatus, { label: string; tone: 'neutral' | 'acc
   abandoned: { label: '已放弃', tone: 'neutral', icon: Ban }
 };
 
-function HistoryTab({ projectId, nodeId }: { projectId: string; nodeId: string | null }) {
+export function HistoryTab({ nodeId, editable }: { nodeId: string; editable: boolean }) {
   const store = useCanvasStore;
   const toast = useToast();
   const [preview, setPreview] = useState<VersionDTO | null>(null);
@@ -54,19 +54,18 @@ function HistoryTab({ projectId, nodeId }: { projectId: string; nodeId: string |
   const [restoreTarget, setRestoreTarget] = useState<VersionDTO | null>(null);
   const [restoreWithInputs, setRestoreWithInputs] = useState(false);
 
-  const versionsQuery = useQuery<VersionDTO[]>({
-    queryKey: ['versions', nodeId],
-    queryFn: () => api.get<VersionDTO[]>(`/nodes/${nodeId}/versions`, { limit: 50 }),
-    enabled: Boolean(nodeId)
-  });
-
+  const versionsQuery = useVersions(nodeId);
   const node = useCanvasStore((s) => s.display.nodes.find((n) => n.id === nodeId));
-  const versions = versionsQuery.data ?? [];
+  const versions = versionsQuery.versions;
 
   const setCurrent = async (version: VersionDTO) => {
-    if (!nodeId) return;
-    await store.getState().selectVersion(nodeId, version.id);
-    toast.push(`已将 v${version.number} 设为当前版本`, 'ok');
+    try {
+      await store.getState().selectVersion(version);
+      toast.push(`已将 v${version.number} 设为当前输出`, 'ok');
+    } catch (error) {
+      toast.push(error instanceof Error ? error.message : '版本切换失败', 'danger');
+      void versionsQuery.refetch();
+    }
   };
 
   const copyParams = async (version: VersionDTO) => {
@@ -91,9 +90,6 @@ function HistoryTab({ projectId, nodeId }: { projectId: string; nodeId: string |
     });
   };
 
-  if (!nodeId) {
-    return <EmptyState title="选择一个节点查看它的历史版本" hint="在画布中选中节点后，这里会显示全部历史图片。" />;
-  }
 
   return (
     <div className="flex h-full flex-col">
@@ -130,7 +126,8 @@ function HistoryTab({ projectId, nodeId }: { projectId: string; nodeId: string |
 
       <div className="scroll-thin flex-1 overflow-y-auto p-2">
         {versionsQuery.isPending ? <p className="px-1 py-2 text-[12px] text-faint">加载中…</p> : null}
-        {!versionsQuery.isPending && !versions.length ? (
+        {versionsQuery.isError && <Button onClick={() => void versionsQuery.refetch()}>重新加载版本</Button>}
+        {versionsQuery.isSuccess && !versions.length ? (
           <EmptyState title="还没有历史版本" hint="运行生成或上传图片后会在这里留下版本记录。" />
         ) : null}
         <ul className="flex flex-col gap-1.5">
@@ -163,13 +160,14 @@ function HistoryTab({ projectId, nodeId }: { projectId: string; nodeId: string |
                       <p className="mt-0.5 line-clamp-2 text-[11px] text-muted">{version.configSnapshot.prompt}</p>
                     ) : null}
                     <div className="mt-1 flex flex-wrap items-center gap-1">
-                      <Button size="sm" variant="ghost" disabled={isCurrent} onClick={() => void setCurrent(version)}>
+                      <Button size="sm" variant="ghost" disabled={!editable || isCurrent} onClick={() => void setCurrent(version)}>
                         设为当前
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => void copyParams(version)}>
+                      {editable && <DeleteVersion version={version} current={isCurrent} />}
+                      {version.configSnapshot && <Button size="sm" variant="ghost" onClick={() => void copyParams(version)}>
                         <Copy size={11} /> 复制参数
-                      </Button>
-                      {version.configSnapshot && node?.type === 'generate' ? (
+                      </Button>}
+                      {editable && version.configSnapshot && node?.type === 'generate' ? (
                         <Button size="sm" variant="ghost" onClick={() => setRestoreTarget(version)}>
                           恢复配置
                         </Button>
@@ -200,6 +198,8 @@ function HistoryTab({ projectId, nodeId }: { projectId: string; nodeId: string |
             );
           })}
         </ul>
+        {versionsQuery.hasNextPage && <Button className="mt-2 w-full" disabled={versionsQuery.isFetchingNextPage}
+          onClick={() => void versionsQuery.fetchNextPage()}>加载更早的版本</Button>}
       </div>
 
       <Modal
@@ -295,7 +295,7 @@ function HistoryTab({ projectId, nodeId }: { projectId: string; nodeId: string |
               ) : (
                 <span className="text-[12px] text-faint">无参考输入</span>
               )}
-              <Button size="sm" disabled={node?.currentVersionId === preview.id} onClick={() => void setCurrent(preview)}>
+              <Button size="sm" disabled={!editable || node?.currentVersionId === preview.id} onClick={() => void setCurrent(preview)}>
                 设为当前
               </Button>
             </>
@@ -526,8 +526,7 @@ function MembersTab({ projectId }: { projectId: string }) {
 export function RightDrawer({ projectId, tab, nodeId, onTabChange, onClose }: RightDrawerProps) {
   if (!tab) return null;
 
-  const tabs: Array<{ key: DrawerTab; label: string; icon: typeof History }> = [
-    { key: 'history', label: '历史', icon: History },
+  const tabs: Array<{ key: DrawerTab; label: string; icon: typeof Clock }> = [
     { key: 'jobs', label: '任务', icon: Clock },
     { key: 'members', label: '成员', icon: Users }
   ];
@@ -554,7 +553,6 @@ export function RightDrawer({ projectId, tab, nodeId, onTabChange, onClose }: Ri
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
-        {tab === 'history' ? <HistoryTab projectId={projectId} nodeId={nodeId} /> : null}
         {tab === 'jobs' ? <JobsTab projectId={projectId} nodeId={nodeId} /> : null}
         {tab === 'members' ? <MembersTab projectId={projectId} /> : null}
       </div>

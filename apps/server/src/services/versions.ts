@@ -25,7 +25,7 @@ export async function listVersions(
   }
 
   const params: unknown[] = [nodeId];
-  let where = 'v.node_id = $1';
+  let where = 'v.node_id = $1 and v.deleted_at is null';
   if (before !== null && Number.isFinite(before)) {
     params.push(before);
     where += ` and v.number < $${params.length}`;
@@ -44,7 +44,7 @@ export async function listVersions(
 }
 
 export async function getVersion(ctx: AppContext, auth: AuthContext, versionId: string): Promise<VersionDTO> {
-  const res = await ctx.pool.query(`${VERSION_SELECT} where v.id = $1`, [versionId]);
+  const res = await ctx.pool.query(`${VERSION_SELECT} where v.id = $1 and v.deleted_at is null`, [versionId]);
   const row = res.rows[0];
   if (!row) throw err.notFound('版本不存在');
   await getProjectAccess(ctx, auth.userId, row.project_id as string);

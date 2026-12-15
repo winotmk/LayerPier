@@ -62,6 +62,34 @@ describe('M3 协作', () => {
     expect(snap.nodes.find((n) => n.id === n2)?.name).toBe('乙改过');
   });
 
+  it('同节点参数、名称、位置可同时改，两个用户互不遮盖，批量校验失败时整批回滚', async () => {
+    if (!t) return;
+    const create = async (prompt: string) => {
+      const result = await cmd(a, { type: 'node.create', payload: { type: 'generate', x: 0, y: 0, params: { prompt, count: 1 } } });
+      return result.json().data.changes[0].node.id as string;
+    };
+    const first = await create('第一张');
+    const second = await create('第二张');
+    const edit = (user: TestSession, edits: unknown[]) => cmd(user, { type: 'node.edit', payload: { edits } });
+    const responses = await Promise.all([
+      edit(a, [{ nodeId: first, params: { prompt: '新提示词' } }]),
+      edit(b, [{ nodeId: first, name: '新名字', params: { size: '1024x1024' } }]),
+      cmd(b, { type: 'node.moveMany', payload: { moves: [{ nodeId: first, x: 88, y: -41 }] } })
+    ]);
+    expect(responses.map((response) => response.statusCode)).toEqual([200, 200, 200]);
+    const batch = await edit(a, [first, second].map((nodeId) => ({ nodeId, params: { count: 3 } })));
+    expect(batch.statusCode).toBe(200);
+    const failed = await edit(b, [{ nodeId: first, params: { count: 2 } }, { nodeId: second, params: { count: 99 } }]);
+    expect(failed.statusCode).toBe(422);
+    const snap = await snapshot();
+    expect(snap.nodes.find((node) => node.id === first)).toMatchObject({
+      name: '新名字', x: 88, y: -41, params: { prompt: '新提示词', size: '1024x1024', count: 3 }
+    });
+    expect(snap.nodes.find((node) => node.id === second)).toMatchObject({ params: { prompt: '第二张', count: 3 } });
+    const reset = await edit(b, [{ nodeId: first, params: { size: null } }]);
+    expect(reset.json().data.changes[0].node.params).toEqual({ prompt: '新提示词', count: 3 });
+  });
+
   it('A04：同时抢同一节点只有一人可写，另一人收到 423', async () => {
     if (!t) return;
     const nodeId = (await cmd(a, { type: 'node.create', payload: { type: 'note', name: '争用', x: 400, y: 0 } })).json().data.changes[0].node.id as string;

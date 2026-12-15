@@ -27,7 +27,7 @@ APP_TIMEZONE="Asia/Shanghai"
 APP_VERSION="1.0.0"
 DATA_ROOT="/data"
 BACKUP_ROOT=""
-ALLOWED_HOSTS="api.openai.com,generativelanguage.googleapis.com,api.minimax.cn"
+ALLOWED_HOSTS="api.openai.com,generativelanguage.googleapis.com,api.minimax.cn,aihubmix.com"
 FORCE=0
 
 log()  { printf '[init] %s\n' "$*"; }

@@ -35,7 +35,7 @@ export async function getSnapshot(
                 result_version_ids, upstream_id, requested_count, output_rev, cancel_requested, created_at, started_at, finished_at
            from (
              select j.*, coalesce(
-               (select array_agg(v.id order by v.output_index) from versions v where v.job_id = j.id), '{}'
+               (select array_agg(v.id order by v.output_index) from versions v where v.job_id = j.id and v.deleted_at is null), '{}'
              ) as result_version_ids
              from jobs j where j.project_id = $1
            ) t

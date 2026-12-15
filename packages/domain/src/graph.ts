@@ -1,5 +1,14 @@
-import type { EdgeMode, NodeType } from '@aiw/contracts';
+import type { EdgeMode, NodeEdit, NodeType } from '@aiw/contracts';
 import { AppError } from './errors.js';
+
+/** 生图参数和便签字段都是标量，逐个合并，避免覆盖其他成员的改动。 */
+export function mergeParams(current: Record<string, unknown>, patch: NodeEdit['params']): Record<string, unknown> {
+  const result = { ...current, ...patch };
+  for (const key of Object.keys(patch ?? {})) {
+    if (result[key] === null) delete result[key];
+  }
+  return result;
+}
 
 export interface GraphNode {
   id: string;

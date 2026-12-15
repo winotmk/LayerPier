@@ -4,8 +4,8 @@ import type {
   CommandType,
   EdgeDTO,
   JobDTO,
-  Lease,
   NodeDTO,
+  NodeEdit,
   NodeStatus,
   PresenceUser,
   ProjectEvent,
@@ -15,11 +15,11 @@ import type {
 } from '@aiw/contracts';
 import { computeNodeStatuses, validateConnect, type StatusModel } from '@aiw/domain';
 import { api, ApiError } from '../lib/api';
-import { tabId, uuid } from '../lib/ids';
-import { applyChanges, mergeGraph, type Change, type GraphState } from './graph';
+import { uuid } from '../lib/ids';
+import { applyChanges, editedNode, mergeGraph, type Change, type GraphState } from './graph';
 import type { ConflictState, DraftState, PendingCommand, SaveState, UndoEntry } from './types';
 
-/** 服务端快照：契约之外的 statuses 与 leases 由服务端附带。 */
+/** 首次载入与重连时使用的画布快照。 */
 export interface ProjectSnapshot {
   projectId: string;
   title?: string;
@@ -32,12 +32,10 @@ export interface ProjectSnapshot {
   archived: boolean;
   protocolVersion: number;
   statuses?: NodeStatus[];
-  leases?: Lease[];
 }
 
 interface EnqueueOptions {
   expectedRevs?: Record<string, number>;
-  leaseId?: string;
   label?: string;
   undo?: UndoEntry;
   localVersion?: VersionDTO;
@@ -66,9 +64,6 @@ export interface CanvasState {
   saveMessage: string | null;
   conflict: ConflictState | null;
   presence: PresenceUser[];
-  leases: Record<string, Lease>;
-  myLeaseId: string | null;
-  myLeaseNodes: string[];
   online: boolean;
   connected: boolean;
   undoStack: UndoEntry[];
@@ -90,15 +85,11 @@ export interface CanvasState {
   setTitle: (title: string) => void;
   setJobs: (jobs: JobDTO[]) => void;
   setPresence: (users: PresenceUser[]) => void;
-  setLease: (lease: Lease | null, nodeId: string) => void;
   applyEvent: (event: ProjectEvent) => void;
   enqueue: (type: CommandType, payload: Record<string, unknown>, options?: EnqueueOptions) => Promise<CommandResult>;
   flushNode: (nodeId: string) => Promise<boolean>;
   setDraft: (nodeId: string, patch: Partial<DraftState>) => void;
   clearDraft: (nodeId: string) => void;
-  acquireLease: (nodeIds: string[]) => Promise<boolean>;
-  renewLeases: () => Promise<void>;
-  releaseLease: () => Promise<void>;
   setSelection: (ids: string[]) => void;
   setHighlight: (ids: string[]) => void;
   setDragPositions: (positions: Record<string, { x: number; y: number }>) => void;
@@ -106,7 +97,7 @@ export interface CanvasState {
   deleteNodes: (ids: string[]) => Promise<void>;
   duplicateNodes: (ids: string[]) => Promise<void>;
   connectNodes: (sourceId: string, targetId: string) => Promise<string | null>;
-  selectVersion: (nodeId: string, versionId: string) => Promise<void>;
+  selectVersion: (version: VersionDTO) => Promise<void>;
   moveNodes: (moves: Array<{ nodeId: string; x: number; y: number }>) => Promise<void>;
   renameProject: (title: string) => Promise<void>;
   undo: () => Promise<void>;
@@ -134,8 +125,25 @@ function extractRevs(changes: Change[]): Record<string, number> {
   return revs;
 }
 
-function isEqualParams(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a ?? {}) === JSON.stringify(b ?? {});
+function withoutDeletedVersions(stack: UndoEntry[], changes: Change[]) {
+  const deleted = changes.filter((change) => change.op === 'version.deleted').map((change) => change.versionId);
+  return !deleted.length ? stack : stack.filter((entry) => entry.inverse.type !== 'version.select' ||
+    (!deleted.includes(entry.inverse.payload.versionId) && !deleted.includes(entry.forward?.payload.versionId)));
+}
+
+/** 请求在途时可能继续打字。确认后只移除已成功提交且没有再次改变的字段。 */
+function acknowledgeDraft(draft: DraftState, sent: NodeEdit): DraftState {
+  const remaining = { ...draft };
+  if (draft.name === sent.name) delete remaining.name;
+  if (draft.modelId === sent.modelId) delete remaining.modelId;
+  if (draft.params) {
+    remaining.params = { ...draft.params };
+    for (const [key, value] of Object.entries(sent.params ?? {})) {
+      if (remaining.params[key] === value) delete remaining.params[key];
+    }
+    if (!Object.keys(remaining.params).length) delete remaining.params;
+  }
+  return remaining;
 }
 
 /** 状态对象保持引用稳定，避免无意义的节点重渲染。 */
@@ -169,7 +177,6 @@ async function pump(get: () => CanvasState, set: (partial: Partial<CanvasState>)
         payload: cmd.payload
       };
       if (cmd.expectedRevs && Object.keys(cmd.expectedRevs).length) envelope.expectedRevs = cmd.expectedRevs;
-      if (cmd.leaseId) envelope.leaseId = cmd.leaseId;
 
       try {
         const result = await api.post<CommandResult>(`/projects/${state.projectId}/commands`, envelope);
@@ -198,18 +205,24 @@ function applySuccess(
     : applyChanges(graphOf(state), (result.changes ?? []) as Change[]);
   const pending = state.pending.filter((c) => c.opId !== cmd.opId);
 
-  let undoStack = state.undoStack;
+  const changes = (result.changes ?? []) as Change[];
+  let undoStack = withoutDeletedVersions(state.undoStack, changes);
   if (cmd.undo) {
-    const entry: UndoEntry = { ...cmd.undo, revAfter: extractRevs((result.changes ?? []) as Change[]) };
+    const forward = cmd.type === 'node.create' || cmd.type === 'node.createWithInputs'
+      ? { type: 'node.restore' as const, payload: cmd.undo.inverse.payload }
+      : { type: cmd.type, payload: cmd.payload };
+    const entry: UndoEntry = { ...cmd.undo, opId: cmd.opId, forward, revAfter: extractRevs(changes) };
     undoStack = [...undoStack, entry].slice(-50);
   }
 
   const drafts = { ...state.drafts };
-  if (cmd.type === 'node.patch') {
-    const nodeId = String((cmd.payload as Record<string, unknown>).nodeId);
-    const draft = drafts[nodeId];
-    if (draft && (cmd as PendingCommand & { draftToken?: number }).draftToken === draft.updatedAt) {
-      delete drafts[nodeId];
+  if (cmd.type === 'node.edit' && cmd.draftToken !== undefined) {
+    for (const edit of cmd.payload.edits as NodeEdit[]) {
+      const draft = drafts[edit.nodeId];
+      if (!draft) continue;
+      const remaining = acknowledgeDraft(draft, edit);
+      if (!remaining.params && remaining.name === undefined && remaining.modelId === undefined) delete drafts[edit.nodeId];
+      else drafts[edit.nodeId] = { ...remaining, updatedAt: draft.updatedAt };
     }
   }
 
@@ -218,9 +231,9 @@ function applySuccess(
     pending,
     drafts,
     undoStack,
-    redoStack: state.redoStack,
+    redoStack: cmd.undo ? [] : withoutDeletedVersions(state.redoStack, changes),
     headSeq: Math.max(state.headSeq, result.headSeq ?? state.headSeq),
-    saveState: pending.length ? 'saving' : 'saved',
+    saveState: pending.length || Object.keys(drafts).length ? 'saving' : 'saved',
     saveMessage: null
   });
   cmd.resolve?.(result);
@@ -278,6 +291,7 @@ async function applyFailure(
         nodeId: (cmd.payload as Record<string, unknown>).nodeId as string | undefined
       }
     });
+    get().recomputeStatuses();
     cmd.reject?.(error);
     return true;
   }
@@ -289,6 +303,7 @@ async function applyFailure(
     saveState: 'error',
     saveMessage: message
   });
+  get().recomputeStatuses();
   cmd.reject?.(error);
   return true;
 }
@@ -313,9 +328,6 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   saveMessage: null,
   conflict: null,
   presence: [],
-  leases: {},
-  myLeaseId: null,
-  myLeaseNodes: [],
   online: typeof navigator === 'undefined' ? true : navigator.onLine,
   connected: false,
   undoStack: [],
@@ -337,17 +349,9 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   recomputeStatuses: () => {
     const state = get();
     const graph = mergeGraph(graphOf(state), state.pending);
-    const statusNodes = graph.nodes.map((n) => {
-      const draft = state.drafts[n.id];
-      return {
-        id: n.id,
-        type: n.type,
-        name: draft?.name ?? n.name,
-        params: draft?.params ?? n.params,
-        modelId: draft?.modelId ?? n.modelId,
-        currentVersionId: n.currentVersionId,
-        deletedAt: n.deletedAt
-      };
+    const statusNodes = graph.nodes.map((node) => {
+      const draft = state.drafts[node.id];
+      return draft ? editedNode(node, draft) : node;
     });
     const statusEdges = graph.edges
       .filter((e) => !e.deletedAt)
@@ -396,26 +400,13 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       const previous = state.statuses[nodeId];
       next[nodeId] = previous && sameStatus(previous, status) ? previous : status;
     }
-    const display: GraphState = {
-      nodes: graph.nodes.map((n) => {
-        const draft = state.drafts[n.id];
-        const preview = state.dragPositions[n.id];
-        const next: NodeDTO = { ...n };
-        if (draft) {
-          next.name = draft.name;
-          next.params = draft.params;
-          next.modelId = draft.modelId;
-        }
-        if (preview) {
-          next.x = preview.x;
-          next.y = preview.y;
-        }
-        return next;
-      }),
-      edges: graph.edges,
-      versions: graph.versions,
-      title: graph.title
-    };
+    const display: GraphState = { ...graph, nodes: statusNodes };
+    const removed = Object.keys(state.drafts).filter((id) => !state.nodes.some((n) => n.id === id && !n.deletedAt));
+    if (removed.length) {
+      const drafts = { ...state.drafts };
+      for (const id of removed) delete drafts[id];
+      set({ drafts, ...(state.saveState === 'saving' && !state.pending.length && !Object.keys(drafts).length ? { saveState: 'saved' as const } : {}) });
+    }
     set({ statuses: next, display });
   },
 
@@ -437,7 +428,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
           if (!cmd.expectedRevs) return false;
           return Object.entries(cmd.expectedRevs).some(([objectId, rev]) => {
             const node = fresh.nodes.find((n) => n.id === objectId);
-            if (node) return node.contentRev !== rev && node.layoutRev !== rev;
+            if (node) return (cmd.type === 'node.moveMany' ? node.layoutRev : node.contentRev) !== rev;
             const edge = fresh.edges.find((e) => e.id === objectId);
             if (edge) return edge.rev !== rev;
             return false;
@@ -459,7 +450,9 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
             }
           });
         }
-        void pump(get, set);
+        await pump(get, set);
+        if (get().projectId !== fresh.projectId) return;
+        for (const nodeId of Object.keys(get().drafts)) void get().flushNode(nodeId);
       })();
     }
   },
@@ -479,7 +472,6 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       jobs: snapshot.jobs ?? [],
       headSeq: snapshot.headSeq,
       serverStatuses: snapshot.statuses ?? [],
-      leases: Object.fromEntries((snapshot.leases ?? []).map((l) => [l.nodeId, l])),
       pending: [],
       drafts: {},
       selection: [],
@@ -498,12 +490,6 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
   setPresence: (users) => set({ presence: users }),
 
-  setLease: (lease, nodeId) => {
-    const leases = { ...get().leases };
-    if (lease) leases[nodeId] = lease;
-    else delete leases[nodeId];
-    set({ leases });
-  },
 
   applyEvent: (event) => {
     const state = get();
@@ -515,34 +501,16 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     }
     const changes = ((event.payload as { changes?: Change[] } | undefined)?.changes ?? []) as Change[];
     const graph = applyChanges(graphOf(state), changes);
-    set({ ...graph, headSeq: event.seq, saveState: state.pending.length ? 'saving' : 'saved' });
+    set({
+      ...graph, headSeq: event.seq,
+      undoStack: withoutDeletedVersions(state.undoStack, changes),
+      redoStack: withoutDeletedVersions(state.redoStack, changes)
+    });
     get().recomputeStatuses();
   },
 
   enqueue: (type, payload, options) => {
     const state = get();
-
-    // 同一节点的连续草稿合并为一条命令
-    if (type === 'node.patch') {
-      const nodeId = String(payload.nodeId);
-      const existing = state.pending.find(
-        (c) => c.type === 'node.patch' && String((c.payload as Record<string, unknown>).nodeId) === nodeId && !c.inFlight
-      );
-      if (existing) {
-        set({
-          pending: state.pending.map((c) =>
-            c.opId === existing.opId
-              ? {
-                  ...c,
-                  payload: { ...(c.payload as Record<string, unknown>), ...payload },
-                  expectedRevs: omitKey(c.expectedRevs, nodeId)
-                }
-              : c
-          )
-        });
-        return existing.promise ?? Promise.reject(new Error('命令已提交'));
-      }
-    }
 
     const opId = uuid();
     let resolveFn: (r: CommandResult) => void = () => undefined;
@@ -558,7 +526,6 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       payload,
       baseSeq: state.headSeq,
       expectedRevs: options?.expectedRevs,
-      leaseId: options?.leaseId,
       label: options?.label ?? type,
       createdAt: Date.now(),
       inFlight: false,
@@ -570,7 +537,8 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       draftToken: options?.draftToken
     } as PendingCommand;
 
-    set({ pending: [...state.pending, cmd], saveState: 'saving' });
+    set({ pending: [...state.pending, cmd], saveState: 'saving', saveMessage: null });
+    get().recomputeStatuses();
     void pump(get, set);
     return promise;
   },
@@ -582,21 +550,19 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       const node = state.nodes.find((n) => n.id === nodeId && !n.deletedAt);
       if (!node || !state.online || state.saveState === 'offline') return false;
       const draft = state.drafts[nodeId];
-      const pending = state.pending.find((cmd) => cmd.type === 'node.patch' && cmd.payload.nodeId === nodeId);
+      const pending = state.pending.find((cmd) =>
+        cmd.type === 'node.edit' && (cmd.payload.edits as NodeEdit[]).some((edit) => edit.nodeId === nodeId)
+      );
       try {
         if (pending?.promise) {
           await pending.promise;
         } else if (!draft) {
           return true;
-        } else if (draft.name === node.name && draft.modelId === node.modelId && isEqualParams(draft.params, node.params)) {
-          state.clearDraft(nodeId);
-          return true;
         } else {
-          await state.enqueue(
-            'node.patch',
-            { nodeId, name: draft.name, params: draft.params, modelId: draft.modelId },
-            { expectedRevs: { [nodeId]: node.contentRev }, label: '保存参数', draftToken: draft.updatedAt }
-          );
+          const { updatedAt, ...edit } = draft;
+          await state.enqueue('node.edit', { edits: [{ nodeId, ...edit }] }, {
+            label: '保存参数', draftToken: updatedAt
+          });
         }
       } catch {
         return false;
@@ -607,18 +573,16 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
   setDraft: (nodeId, patch) => {
     const state = get();
-    const node = state.nodes.find((n) => n.id === nodeId);
-    const base = state.drafts[nodeId] ?? {
-      name: node?.name ?? '',
-      params: node?.params ?? {},
-      modelId: node?.modelId ?? null,
-      baseRev: node?.contentRev ?? 0
+    const previous = state.drafts[nodeId];
+    const draft = {
+      ...previous,
+      ...patch,
+      updatedAt: Math.max(Date.now(), (previous?.updatedAt ?? 0) + 1)
     };
+    if (patch.params) draft.params = { ...previous?.params, ...patch.params };
     set({
-      drafts: {
-        ...state.drafts,
-        [nodeId]: { ...base, ...patch, updatedAt: Math.max(Date.now(), (state.drafts[nodeId]?.updatedAt ?? 0) + 1) }
-      }
+      drafts: { ...state.drafts, [nodeId]: draft },
+      saveState: state.online && !state.conflict && state.saveState !== 'offline' ? 'saving' : state.saveState
     });
     get().recomputeStatuses();
   },
@@ -627,94 +591,9 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const state = get();
     const drafts = { ...state.drafts };
     delete drafts[nodeId];
-    const clearedLastError = state.saveState === 'error' && !state.pending.length && !Object.keys(drafts).length;
+    const clearedLastError = (state.saveState === 'error' || state.saveState === 'saving') && !state.pending.length && !Object.keys(drafts).length;
     set(clearedLastError ? { drafts, saveState: 'saved', saveMessage: null } : { drafts });
     get().recomputeStatuses();
-  },
-
-  acquireLease: async (nodeIds) => {
-    const state = get();
-    if (!state.projectId) return false;
-    const need = [...new Set(nodeIds)].filter((id) => !state.myLeaseNodes.includes(id)).sort();
-    if (!need.length) return true;
-    try {
-      const res = await api.post<{ leaseId: string; expiresAt: string; nodes: string[] }>(
-        `/projects/${state.projectId}/leases`,
-        { nodeIds: need, tabId: tabId() }
-      );
-      const leases = { ...state.leases };
-      for (const nodeId of res.nodes) {
-        leases[nodeId] = {
-          nodeId,
-          userId: state.me?.id ?? '',
-          displayName: state.me?.displayName ?? '我',
-          tabId: tabId(),
-          leaseId: res.leaseId,
-          expiresAt: res.expiresAt
-        };
-      }
-      set({
-        leases,
-        myLeaseId: res.leaseId,
-        myLeaseNodes: [...new Set([...state.myLeaseNodes, ...res.nodes])]
-      });
-      return true;
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 423) {
-        const details = (e.details ?? {}) as { nodeId?: string; holderId?: string; holderName?: string; expiresAt?: string };
-        const leases = { ...state.leases };
-        if (details.nodeId) {
-          leases[details.nodeId] = {
-            nodeId: details.nodeId,
-            userId: details.holderId ?? '',
-            displayName: details.holderName ?? '其他成员',
-            tabId: '',
-            leaseId: '',
-            expiresAt: details.expiresAt ?? ''
-          };
-        }
-        set({ leases, saveMessage: e.message });
-      } else if (e instanceof ApiError) {
-        set({ saveMessage: e.message });
-      }
-      return false;
-    }
-  },
-
-  renewLeases: async () => {
-    const state = get();
-    if (!state.myLeaseId || !state.projectId) return;
-    try {
-      const res = await api.patch<{ expiresAt: string }>(`/projects/${state.projectId}/leases/${state.myLeaseId}`);
-      const leases = { ...state.leases };
-      for (const nodeId of state.myLeaseNodes) {
-        const lease = leases[nodeId];
-        if (lease) leases[nodeId] = { ...lease, expiresAt: res.expiresAt };
-      }
-      set({ leases });
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 423) {
-        set({ myLeaseId: null, myLeaseNodes: [], saveMessage: '编辑锁已失效，请重新编辑以获取锁' });
-      }
-    }
-  },
-
-  releaseLease: async () => {
-    const state = get();
-    if (!state.myLeaseId || !state.projectId) {
-      set({ myLeaseId: null, myLeaseNodes: [] });
-      return;
-    }
-    try {
-      await api.del(`/projects/${state.projectId}/leases/${state.myLeaseId}`);
-    } catch {
-      /* 释放失败不影响本地状态 */
-    }
-    const fresh = get();
-    if (fresh.projectId !== state.projectId || fresh.myLeaseId !== state.myLeaseId) return;
-    const leases = { ...fresh.leases };
-    for (const nodeId of state.myLeaseNodes) delete leases[nodeId];
-    set({ leases, myLeaseId: null, myLeaseNodes: [] });
   },
 
   setSelection: (ids) => {
@@ -729,14 +608,12 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   clearDragPositions: () => set({ dragPositions: {} }),
 
   deleteNodes: async (ids) => {
-    const state = get();
     for (const nodeId of ids) {
-      const node = state.nodes.find((n) => n.id === nodeId);
+      const node = get().nodes.find((n) => n.id === nodeId && !n.deletedAt);
       if (!node) continue;
       try {
         await get().enqueue('node.delete', { nodeId }, {
           expectedRevs: { [nodeId]: node.contentRev },
-          leaseId: state.myLeaseId ?? undefined,
           label: `删除节点 ${node.name}`,
           undo: { opId: '', label: `删除节点 ${node.name}`, inverse: { type: 'node.restore', payload: { nodeId } }, at: Date.now() }
         });
@@ -813,7 +690,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     }
     const state = get();
     try {
-      const { position } = validateConnect({
+      validateConnect({
         nodes: state.nodes.map((n) => ({ id: n.id, type: n.type, deletedAt: n.deletedAt, currentVersionId: n.currentVersionId })),
         edges: state.edges.map((e) => ({
           id: e.id,
@@ -828,9 +705,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         targetId
       });
       const edgeId = uuid();
-      await get().enqueue('edge.connect', { id: edgeId, sourceId, targetId, position, mode: 'follow' }, {
-        expectedRevs: { [targetId]: state.nodes.find((n) => n.id === targetId)?.contentRev ?? 0 },
-        leaseId: state.myLeaseId ?? undefined,
+      await get().enqueue('edge.connect', { id: edgeId, sourceId, targetId, mode: 'follow' }, {
         label: '连接节点',
         undo: { opId: '', label: '连接节点', inverse: { type: 'edge.remove', payload: { edgeId } }, at: Date.now() }
       });
@@ -840,42 +715,29 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     }
   },
 
-  selectVersion: async (nodeId, versionId) => {
-    const state = get();
-    const node = state.nodes.find((n) => n.id === nodeId);
+  selectVersion: async (version) => {
+    const { nodeId, id: versionId } = version;
+    const node = get().nodes.find((n) => n.id === nodeId);
     if (!node || node.currentVersionId === versionId) return;
-    try {
-      await get().enqueue('version.select', { nodeId, versionId }, {
-        expectedRevs: { [nodeId]: node.contentRev },
-        leaseId: state.myLeaseId ?? undefined,
-        label: '切换当前版本',
-        undo: {
-          opId: '',
-          label: '切换当前版本',
-          inverse: { type: 'version.select', payload: { nodeId, versionId: node.currentVersionId } },
-          at: Date.now()
-        }
-      });
-    } catch {
-      /* 错误已记录 */
-    }
+    await get().enqueue('version.select', { nodeId, versionId }, {
+      label: '切换当前版本',
+      localVersion: version,
+      undo: node.currentVersionId ? {
+        opId: '', label: '切换当前版本',
+        inverse: { type: 'version.select', payload: { nodeId, versionId: node.currentVersionId } },
+        at: Date.now()
+      } : undefined
+    });
   },
 
   moveNodes: async (moves) => {
     const state = get();
     if (!moves.length) return;
-    const expectedRevs: Record<string, number> = {};
-    for (const move of moves) {
-      const node = state.nodes.find((n) => n.id === move.nodeId);
-      if (node) expectedRevs[move.nodeId] = node.layoutRev;
-    }
-    const oldPositions = state.nodes
+    const oldPositions = state.display.nodes
       .filter((n) => moves.some((m) => m.nodeId === n.id))
       .map((n) => ({ nodeId: n.id, x: n.x, y: n.y }));
     try {
       await get().enqueue('node.moveMany', { moves }, {
-        expectedRevs,
-        leaseId: state.myLeaseId ?? undefined,
         label: '移动节点',
         undo: { opId: '', label: '移动节点', inverse: { type: 'node.moveMany', payload: { moves: oldPositions } }, at: Date.now() }
       });
@@ -903,13 +765,13 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const entry = state.undoStack[state.undoStack.length - 1];
     if (!entry) return;
     try {
-      await get().enqueue(entry.inverse.type, entry.inverse.payload, {
+      const result = await get().enqueue(entry.inverse.type, entry.inverse.payload, {
         expectedRevs: entry.revAfter ?? entry.inverse.expectedRevs,
         label: `撤销：${entry.label}`
       });
       set({
         undoStack: state.undoStack.slice(0, -1),
-        redoStack: [...state.redoStack, entry].slice(-50)
+        redoStack: [...state.redoStack, { ...entry, revAfter: extractRevs(result.changes as Change[]) }].slice(-50)
       });
     } catch {
       /* 撤销被拒绝时保留原状态并提示 */
@@ -920,15 +782,21 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   redo: async () => {
     const state = get();
     const entry = state.redoStack[state.redoStack.length - 1];
-    if (!entry) return;
+    if (!entry?.forward) return;
     try {
-      await get().enqueue(entry.inverse.type, entry.inverse.payload, {
-        expectedRevs: entry.revAfter ?? entry.inverse.expectedRevs,
+      const { type, payload } = entry.forward;
+      // 删除连线后原 ID 仍在历史记录中，重连时使用新 ID。
+      const edgeId = type === 'edge.connect' ? uuid() : null;
+      const result = await get().enqueue(type, edgeId ? { ...payload, id: edgeId } : payload, {
+        expectedRevs: entry.revAfter,
         label: `重做：${entry.label}`
       });
       set({
         redoStack: state.redoStack.slice(0, -1),
-        undoStack: [...state.undoStack, entry].slice(-50)
+        undoStack: [...state.undoStack, {
+          ...entry, revAfter: extractRevs(result.changes as Change[]),
+          inverse: edgeId ? { ...entry.inverse, payload: { edgeId } } : entry.inverse
+        }].slice(-50)
       });
     } catch {
       set({ saveMessage: '重做被拒绝：该节点已被他人修改，请先确认最新内容' });
@@ -948,6 +816,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         nodes: snapshot.nodes,
         edges: snapshot.edges,
         versions: snapshot.versions,
+        jobs: snapshot.jobs ?? state.jobs,
         headSeq: snapshot.headSeq,
         role: snapshot.role,
         archived: snapshot.archived,
@@ -982,9 +851,6 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       saveMessage: null,
       conflict: null,
       presence: [],
-      leases: {},
-      myLeaseId: null,
-      myLeaseNodes: [],
       connected: false,
       undoStack: [],
       redoStack: [],
@@ -995,14 +861,6 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     });
   }
 }));
-
-function omitKey(source: Record<string, number> | undefined, key: string): Record<string, number> | undefined {
-  if (!source) return undefined;
-  const next = { ...source };
-  delete next[key];
-  return Object.keys(next).length ? next : undefined;
-}
-
 
 /** 等待待确认命令全部落地，用于切换项目前的冲刷。 */
 export async function waitForPending(timeoutMs = 8000): Promise<boolean> {
